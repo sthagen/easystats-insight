@@ -135,6 +135,19 @@ get_modelmatrix.lme <- function(x, ...) {
 get_modelmatrix.gls <- get_modelmatrix.lme
 
 #' @export
+get_modelmatrix.glmmPQL <- function(x, ...) {
+  # the terms of glmmPQL models have the working response "zz" of the PQL
+  # fit, which is not in the data. The model matrix does not need the
+  # response, so we remove it from the terms.
+  .modelmatrix_model_contrasts(
+    object = stats::delete.response(stats::terms(x)),
+    model_data = get_data(x, verbose = FALSE),
+    model_contrasts = x$contrasts,
+    ...
+  )
+}
+
+#' @export
 get_modelmatrix.clmm <- function(x, ...) {
   # model.matrix() for clmm objects ignores the `data` and `contrasts.arg`
   # arguments, so we use the terms of the fixed effects. The response is
@@ -150,6 +163,116 @@ get_modelmatrix.clmm <- function(x, ...) {
     model_contrasts = x$contrasts,
     ...
   )
+}
+
+#' @export
+get_modelmatrix.Arima <- function(x, data = NULL, ...) {
+  if (!is.null(data)) {
+    format_error("New data is not supported for arima models.")
+  }
+  # in `coef()`, the regression coefficients follow the AR, MA, SAR and SMA
+  # coefficients. arima() names the intercept "intercept", the other
+  # coefficients take the column names of `xreg`, or the deparsed `xreg`
+  # argument when it has no column names.
+  params <- stats::coef(x)
+  regression_names <- names(params)[seq_along(params) > sum(x$arma[1:4])]
+  n_obs <- length(x$residuals)
+
+  # forecast::Arima() fits store `xreg`, stats::arima() fits only the call.
+  # We use `[[` to avoid partial matching by `$`.
+  xreg <- x[["xreg"]]
+  xreg_call <- x$call[["xreg"]]
+  xreg_label <- if (is.null(xreg) && !is.null(xreg_call)) {
+    safe_deparse(xreg_call)
+  } else {
+    "xreg"
+  }
+  if (is.null(xreg) && !is.null(xreg_call)) {
+    # first try, parent frame, second try, global env. A function of the
+    # same name, like `q()`, is not the regressor. An object that holds NULL
+    # means that the model has no regressors.
+    candidates <- list()
+    for (envir in list(parent.frame(), globalenv())) {
+      value <- tryCatch(eval(xreg_call, envir = envir), error = function(e) e)
+      if (!inherits(value, "error") && !is.function(value)) {
+        candidates[length(candidates) + 1] <- list(value)
+      }
+    }
+    if (!length(candidates)) {
+      format_error(paste0(
+        "Could not find the regressors `",
+        xreg_label,
+        "` of the arima model. The object must be visible from where",
+        " `get_modelmatrix()` is called, or from the global environment."
+      ))
+    }
+    # the parent frame can hold another object of the same name, for example
+    # a local variable of a function that calls `get_modelmatrix()`. So we
+    # take the first object whose size matches the model.
+    matching <- vapply(
+      candidates,
+      .arima_xreg_matches,
+      logical(1),
+      n_obs = n_obs,
+      regression_names = regression_names
+    )
+    xreg <- candidates[[if (any(matching)) which(matching)[1] else 1]]
+  }
+  if (is.null(xreg)) {
+    xreg <- matrix(numeric(0), nrow = n_obs, ncol = 0)
+  }
+  xreg <- as.matrix(xreg)
+
+  # an object of the same name may hold other values than those used to fit
+  # the model, so we check the number of rows and columns
+  if (nrow(xreg) != n_obs) {
+    format_error(paste0(
+      "The regressors `",
+      xreg_label,
+      "` have ",
+      nrow(xreg),
+      " rows, but the model has ",
+      n_obs,
+      " observations."
+    ))
+  }
+  has_intercept <- length(regression_names) == ncol(xreg) + 1 &&
+    regression_names[1] == "intercept"
+  if (!has_intercept && length(regression_names) != ncol(xreg)) {
+    format_error(paste0(
+      "The regressors `",
+      xreg_label,
+      "` have ",
+      ncol(xreg),
+      " columns, but the model has ",
+      length(regression_names),
+      " regression coefficients."
+    ))
+  }
+  if (has_intercept) {
+    xreg <- cbind(1, xreg)
+  }
+  matrix(
+    as.numeric(xreg),
+    nrow = n_obs,
+    dimnames = list(NULL, regression_names)
+  )
+}
+
+# TRUE if `value` has one row per observation and one column per regression
+# coefficient, or one column less when the first coefficient is the intercept
+.arima_xreg_matches <- function(value, n_obs, regression_names) {
+  if (is.null(value)) {
+    n_rows <- n_obs
+    n_cols <- 0
+  } else {
+    n_rows <- NROW(value)
+    n_cols <- NCOL(value)
+  }
+  one_per_coef <- n_cols == length(regression_names)
+  intercept_and_one_per_coef <- n_cols + 1 == length(regression_names) &&
+    regression_names[1] == "intercept"
+  n_rows == n_obs && (one_per_coef || intercept_and_one_per_coef)
 }
 
 #' @export
@@ -201,36 +324,132 @@ get_modelmatrix.brmsfit <- function(x, ...) {
   if (identical(formula_rhs, "1")) {
     matrix(1, nrow = nrow(model_data), dimnames = list(NULL, "(Intercept)"))
   } else {
-    formula_rhs <- stats::as.formula(paste0("~", formula_rhs))
     intercept <- has_intercept(x, verbose = FALSE)
-    predictors <- setdiff(all.vars(formula_rhs), "Intercept")
-    # the formula used in model.matrix() is not allowed to have special functions,
-    # like brms::mo() and similar. Thus, we reformulate after using "all.vars()",
-    # which will only keep the variable names.
-    if (!length(predictors)) {
-      if (intercept) {
-        matrix(1, nrow = nrow(model_data), dimnames = list(NULL, "(Intercept)"))
-      } else {
-        matrix(nrow = nrow(model_data), ncol = 0)
+    predictors <- .brms_fixed_terms(stats::as.formula(paste0("~", formula_rhs)))
+    if (length(predictors)) {
+      # terms from a model frame keep the basis of poly() or scale(), which
+      # is needed for new data
+      # the environment of the model formula, so that functions used in
+      # the formula, like `log()` or a function the user wrote, are found
+      formula_env <- environment(conditional_formula)
+      if (is.null(formula_env)) {
+        formula_env <- environment()
       }
-    } else {
+      model_frame <- stats::model.frame(
+        stats::reformulate(predictors, intercept = intercept, env = formula_env),
+        data = model_data
+      )
       # brms takes the contrasts from the factors in the data. Re-leveling
       # new data drops this attribute, so we pass the contrasts explicitly.
-      # Only predictors are used, because model.matrix() warns about
-      # contrasts for variables that are not in the formula.
+      # They are read from the model frame, because model.matrix() warns about
+      # contrasts for variables that are not in the formula, like `cyl` in
+      # `factor(cyl)`.
       model_contrasts <- compact_list(lapply(
-        Filter(is.factor, model_data[intersect(predictors, colnames(model_data))]),
+        Filter(is.factor, model_frame),
         attr,
         which = "contrasts"
       ))
-      .modelmatrix_model_contrasts(
-        object = stats::reformulate(predictors, intercept = intercept),
+      mm <- .modelmatrix_model_contrasts(
+        object = attr(model_frame, "terms"),
         model_data = model_data,
         model_contrasts = model_contrasts,
         ...
       )
+      # brms names the coefficients after the columns of its model matrix,
+      # with special characters replaced, e.g. "logBase" for `log(Base)`. We
+      # keep "(Intercept)", which brms renames to "Intercept".
+      not_intercept <- colnames(mm) != "(Intercept)"
+      colnames(mm)[not_intercept] <- .brms_rename(colnames(mm)[not_intercept])
+      mm
+    } else if (intercept) {
+      matrix(1, nrow = nrow(model_data), dimnames = list(NULL, "(Intercept)"))
+    } else {
+      matrix(nrow = nrow(model_data), ncol = 0)
     }
   }
+}
+
+
+# the formula used in model.matrix() is not allowed to have special functions,
+# like brms::mo() and similar. Terms with these functions, or with the
+# `Intercept` variable of brms, are replaced by their variables. All other
+# terms are kept as they are, so that interactions and transformations are
+# kept.
+.brms_fixed_terms <- function(f) {
+  # the special functions that brms looks for in population-level terms (brms
+  # stops with an error for te() and ti())
+  specials <- c(
+    "mo",
+    "me",
+    "mi",
+    "s",
+    "t2",
+    "te",
+    "ti",
+    "gp",
+    "cs",
+    "cse",
+    "mmc",
+    "arma",
+    "ar",
+    "ma",
+    "cosy",
+    "unstr",
+    "sar",
+    "car",
+    "fcor"
+  )
+  # a function call, not a variable that has the name of a function
+  specials_pattern <- paste0(
+    "(^|[^[:alnum:]._])(",
+    paste(specials, collapse = "|"),
+    ")\\("
+  )
+  term_labels <- attr(stats::terms(f), "term.labels")
+  out <- lapply(term_labels, function(i) {
+    term_vars <- all.vars(str2lang(i))
+    if (grepl(specials_pattern, i) || "Intercept" %in% term_vars) {
+      term_vars <- setdiff(term_vars, "Intercept")
+      vapply(
+        term_vars,
+        function(v) deparse(as.name(v), backtick = TRUE),
+        character(1),
+        USE.NAMES = FALSE
+      )
+    } else {
+      i
+    }
+  })
+  unique(unlist(out, use.names = FALSE))
+}
+
+
+# the default renaming of brms' internal `rename()` (brms 2.23.0), which brms
+# uses for the names of the coefficients
+.brms_rename <- function(x) {
+  pattern <- c(
+    " ",
+    "(",
+    ")",
+    "[",
+    "]",
+    ",",
+    "\"",
+    "'",
+    "?",
+    "+",
+    "-",
+    "*",
+    "/",
+    "^",
+    "=",
+    "$"
+  )
+  replacement <- c(rep("", 9), "P", "M", "MU", "D", "E", "EQ", "USD")
+  for (i in seq_along(pattern)) {
+    x <- gsub(pattern[i], replacement[i], x, fixed = TRUE)
+  }
+  x
 }
 
 #' @export
@@ -306,11 +525,20 @@ get_modelmatrix.BFBayesFactor <- function(x, ...) {
     # new data may not contain all factor levels, which the contrasts
     # require, so we use the factor levels from the model data. Character
     # vectors are converted to factors by model.matrix(), so they need
-    # the levels from the model data, too.
+    # the levels from the model data, too. Ordered factors stay ordered,
+    # so that they get the polynomial contrasts of the model.
     is_categorical <- function(i) is.factor(i) || is.character(i)
     for (i in intersect(names(Filter(is_categorical, model_data)), colnames(dots$data))) {
-      dots$data[[i]] <- factor(dots$data[[i]], levels = levels(factor(model_data[[i]])))
+      dots$data[[i]] <- factor(
+        dots$data[[i]],
+        levels = levels(factor(model_data[[i]])),
+        ordered = is.ordered(model_data[[i]])
+      )
     }
+    # model.matrix() drops rows with missing values, which includes levels
+    # that the model data does not have. We keep these rows, so that the
+    # model matrix has one row per row of the new data.
+    dots$data <- stats::model.frame(object, data = dots$data, na.action = stats::na.pass)
   }
   do.call(stats::model.matrix, c(list(object = object), dots))
 }

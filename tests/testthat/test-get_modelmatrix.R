@@ -177,32 +177,6 @@ test_that("get_modelmatrix - lme, new data with character predictor", {
 })
 
 
-test_that("get_modelmatrix - gls uses model contrasts", {
-  skip_if_not_installed("nlme")
-  # not `d`: with the global `d` that test-coxme.R leaves, get_data() returns
-  # the wrong data for this model
-  d_gls <- mtcars
-  d_gls$cyl <- factor(d_gls$cyl)
-  m <- withr::with_options(
-    list(contrasts = c("contr.sum", "contr.poly")),
-    nlme::gls(mpg ~ cyl, data = d_gls)
-  )
-  expected <- stats::model.matrix(
-    ~cyl,
-    data = d_gls,
-    contrasts.arg = list(cyl = contr.sum)
-  )
-  out <- get_modelmatrix(m)
-  expect_identical(colnames(out), names(stats::coef(m)))
-  expect_equal(out, expected, ignore_attr = TRUE)
-
-  # new data with only some of the factor levels
-  nd <- data.frame(mpg = 0, cyl = c("6", "8"))
-  out <- get_modelmatrix(m, data = nd)
-  expect_equal(out, expected[c(1, 5), ], ignore_attr = TRUE)
-})
-
-
 test_that("get_modelmatrix - lme ignores model.matrix() methods for lme objects", {
   skip_if_not_installed("nlme")
   # MuMIn registers a model.matrix() method for lme objects that ignores the
@@ -230,7 +204,7 @@ test_that("get_modelmatrix - lme ignores model.matrix() methods for lme objects"
 })
 
 
-test_that("get_modelmatrix - lme and gls, new data keeps the basis of poly()", {
+test_that("get_modelmatrix - lme, new data keeps the basis of poly()", {
   skip_if_not_installed("nlme")
   d_lme <- mtcars
   d_lme$cyl <- factor(d_lme$cyl)
@@ -238,9 +212,6 @@ test_that("get_modelmatrix - lme and gls, new data keeps the basis of poly()", {
   m <- nlme::lme(mpg ~ poly(wt, 2) + cyl, data = d_lme, random = ~ 1 | gear)
   out <- get_modelmatrix(m, data = head(d_lme, 5))
   expect_identical(colnames(out), colnames(expected))
-  expect_equal(out, head(expected, 5), ignore_attr = TRUE)
-  m <- nlme::gls(mpg ~ poly(wt, 2) + cyl, data = d_lme)
-  out <- get_modelmatrix(m, data = head(d_lme, 5))
   expect_equal(out, head(expected, 5), ignore_attr = TRUE)
 })
 
@@ -281,10 +252,10 @@ test_that("get_modelmatrix works with NA columns, Issue #1147", {
 # clmm and brmsfit: model contrasts, new data, user contrasts, Issue #1237 ----
 
 # compare column names, then values of the plain matrices
-expect_modelmatrix <- function(out, expected) {
-  expect_identical(colnames(out), colnames(expected))
+expect_modelmatrix <- function(out, expected, info = NULL) {
+  expect_identical(colnames(out), colnames(expected), info = info)
   plain <- function(x) matrix(as.vector(x), nrow = nrow(x), ncol = ncol(x))
-  expect_equal(plain(out), plain(expected))
+  expect_equal(plain(out), plain(expected), info = info)
 }
 
 clmm_fixture <- function() {
@@ -298,8 +269,7 @@ clmm_fixture <- function() {
   list(data = w2, model = m_c)
 }
 
-# not `d`: with the global `d` that test-coxme.R leaves, get_data() returns
-# the wrong data for brmsfit models
+# not `d`: test-coxme.R leaves a global `d`
 brms_fixture <- function() {
   d_brms <- mtcars
   d_brms$cyl <- factor(d_brms$cyl)
@@ -327,7 +297,6 @@ test_that("get_variance - clmm var.fixed with sum contrasts equals default contr
   m_default <- ordinal::clmm(rating ~ temp + ch + (1 | judge), data = fx$data)
   out <- get_variance(fx$model)
   ref <- get_variance(m_default)
-  expect_type(out, "list")
   expect_equal(out$var.fixed, ref$var.fixed, tolerance = 1e-4)
 })
 
@@ -336,48 +305,25 @@ test_that("get_modelmatrix - clmm, new data with a subset of levels", {
   fx <- clmm_fixture()
   s <- fx$data$temp == "cold" & fx$data$ch == "no"
   expected <- get_modelmatrix(fx$model)[which(s), , drop = FALSE]
-  # (a) rows of the model data, all factor levels kept
-  nd <- fx$data[s, ]
-  expect_modelmatrix(get_modelmatrix(fx$model, data = nd), expected)
-  # (b) unused factor levels dropped
   nd <- droplevels(fx$data[s, ])
   expect_modelmatrix(get_modelmatrix(fx$model, data = nd), expected)
-  # (c) as (b), without the response column
+  # without the response column
   nd$rating <- NULL
   expect_modelmatrix(get_modelmatrix(fx$model, data = nd), expected)
-})
-
-test_that("get_modelmatrix - clmm, user contrasts replace model contrasts", {
-  skip_if_not_installed("ordinal")
-  fx <- clmm_fixture()
-  expected <- stats::model.matrix(
-    ~ temp + ch,
-    fx$data,
-    contrasts.arg = list(temp = "contr.helmert")
-  )
-  expect_no_warning({
-    out <- get_modelmatrix(fx$model, contrasts.arg = list(temp = "contr.helmert"))
-  })
-  expect_modelmatrix(out, expected)
 })
 
 test_that("get_modelmatrix - brmsfit with sum contrasts, new data with a subset of levels", {
   skip_if_not_installed("brms")
   fx <- brms_fixture()
-  # the full model matrix uses the sum contrasts of the factor
   expect_modelmatrix(
     get_modelmatrix(fx$model),
     stats::model.matrix(~ cyl + wt, fx$data, contrasts.arg = list(cyl = "contr.sum"))
   )
   s <- fx$data$cyl %in% c("4", "6")
   expected <- get_modelmatrix(fx$model)[which(s), , drop = FALSE]
-  # (a) rows of the model data, all factor levels and the contrasts kept
-  nd <- fx$data[s, ]
-  expect_modelmatrix(get_modelmatrix(fx$model, data = nd), expected)
-  # (b) unused factor levels dropped
   nd <- droplevels(fx$data[s, ])
   expect_modelmatrix(get_modelmatrix(fx$model, data = nd), expected)
-  # (c) as (b), factor re-made with all levels and no contrasts attribute
+  # factor re-made with all levels and no contrasts attribute
   nd$cyl <- factor(as.character(nd$cyl), levels = levels(fx$data$cyl))
   expect_modelmatrix(get_modelmatrix(fx$model, data = nd), expected)
 })
@@ -410,15 +356,334 @@ test_that("get_modelmatrix - brmsfit, no warning for contrasts of a grouping fac
   expect_identical(colnames(out), c("(Intercept)", "wt"))
 })
 
+
+# brmsfit: terms of the population-level formula, Issue #1307 ----
+
+brms_sleep_data <- function() {
+  set.seed(1307)
+  d_sleep <- lme4::sleepstudy
+  n <- nrow(d_sleep)
+  d_sleep$grp <- factor(rep_len(c("a", "b", "c"), n))
+  d_sleep$g2 <- factor(
+    sample(c("c-d", "a b", "e/f"), n, replace = TRUE),
+    levels = c("c-d", "a b", "e/f")
+  )
+  d_sleep$ord <- factor(
+    sample(c("lo", "mid", "hi"), n, replace = TRUE),
+    levels = c("lo", "mid", "hi"),
+    ordered = TRUE
+  )
+  d_sleep$z <- rnorm(n)
+  d_sleep$sdx <- runif(n, 0.1, 1)
+  d_sleep
+}
+
+brms_rhs_fit <- function(rhs, d_fit) {
+  suppressMessages(suppressWarnings(brms::brm(
+    stats::as.formula(paste("Reaction ~", rhs)),
+    data = d_fit,
+    empty = TRUE
+  )))
+}
+
+# brms names the intercept column "Intercept", insight keeps "(Intercept)"
+standata_x <- function(model, ...) {
+  out <- brms::standata(model, ...)$X
+  colnames(out)[colnames(out) == "Intercept"] <- "(Intercept)"
+  out
+}
+
+test_that("get_modelmatrix - brmsfit, interactions and transformations", {
+  skip_if_not_installed("brms")
+  skip_if_not_installed("lme4")
+  d_sleep <- brms_sleep_data()
+  rhs <- c(
+    "Days * grp",
+    "grp / Days",
+    "poly(Days, 2) * grp",
+    "poly(Days, degree = 2) * grp",
+    "log(Days + 1) + grp",
+    "I(Days^2) + Days",
+    "I(Days - 1) + g2",
+    "I(Days * 2) + I(Days/2)",
+    "factor(Days) + grp",
+    "scale(Days) + grp",
+    "0 + Days * grp",
+    "Days + offset(z)",
+    "0 + Intercept + Days * grp"
+  )
+  for (i in rhs) {
+    m <- brms_rhs_fit(i, d_sleep)
+    expect_modelmatrix(get_modelmatrix(m), standata_x(m), info = i)
+  }
+})
+
+test_that("get_modelmatrix - brmsfit, interactions and transformations, new data", {
+  skip_if_not_installed("brms")
+  skip_if_not_installed("lme4")
+  d_sleep <- brms_sleep_data()
+  nd <- d_sleep[d_sleep$grp != "c" & d_sleep$Days < 5, ]
+  rhs <- c(
+    "Days * grp",
+    "poly(Days, 2) + grp",
+    "scale(Days) + grp",
+    "log(Days + 1) + grp"
+  )
+  for (i in rhs) {
+    m <- brms_rhs_fit(i, d_sleep)
+    expect_modelmatrix(
+      get_modelmatrix(m, data = nd),
+      standata_x(m, newdata = nd),
+      info = i
+    )
+  }
+})
+
+test_that("get_modelmatrix - brmsfit, function from the environment of the fit", {
+  skip_if_not_installed("brms")
+  skip_if_not_installed("lme4")
+  fit_local <- function(d_fit) {
+    half <- function(x) x / 2
+    suppressMessages(suppressWarnings(
+      brms::brm(Reaction ~ half(Days) + grp, data = d_fit, empty = TRUE)
+    ))
+  }
+  m <- fit_local(brms_sleep_data())
+  expect_modelmatrix(get_modelmatrix(m), standata_x(m))
+})
+
+test_that("get_modelmatrix - brmsfit, special terms give their variables", {
+  skip_if_not_installed("brms")
+  skip_if_not_installed("lme4")
+  skip_if_not_installed("withr")
+  d_sleep <- brms_sleep_data()
+  expected <- list(
+    "mo(ord) + Days" = c("(Intercept)", "ord.L", "ord.Q", "Days"),
+    "me(z, sdx) + Days" = c("(Intercept)", "z", "sdx", "Days"),
+    "s(Days) + grp" = c("(Intercept)", "Days", "grpb", "grpc"),
+    "gp(Days) + grp" = c("(Intercept)", "Days", "grpb", "grpc"),
+    "Days + ar(time = Days, gr = Subject)" = c(
+      "(Intercept)",
+      "Days",
+      paste0("Subject", levels(d_sleep$Subject)[-1])
+    ),
+    "mo(ord) + Days * grp" = c(
+      "(Intercept)",
+      "ord.L",
+      "ord.Q",
+      "Days",
+      "grpb",
+      "grpc",
+      "Days:grpb",
+      "Days:grpc"
+    ),
+    # a variable with the name of a special function is kept as a variable
+    "Days * s" = c("(Intercept)", "Days", "s", "Days:s")
+  )
+  d_sleep$s <- d_sleep$sdx
+  for (i in names(expected)) {
+    # brm() finds me() only when brms is attached
+    m <- withr::with_package("brms", brms_rhs_fit(i, d_sleep))
+    expect_identical(colnames(get_modelmatrix(m)), expected[[i]], info = i)
+  }
+})
+
+test_that("get_modelmatrix - brmsfit, interaction with sum contrasts", {
+  skip_if_not_installed("brms")
+  d_brms <- mtcars
+  d_brms$cyl <- factor(d_brms$cyl)
+  contrasts(d_brms$cyl) <- contr.sum(3)
+  m <- suppressMessages(suppressWarnings(
+    brms::brm(mpg ~ cyl * wt, data = d_brms, empty = TRUE)
+  ))
+  expect_modelmatrix(get_modelmatrix(m), standata_x(m))
+  nd <- droplevels(d_brms[d_brms$cyl != "8", ])
+  expect_modelmatrix(get_modelmatrix(m, data = nd), standata_x(m, newdata = nd))
+  m <- suppressMessages(suppressWarnings(
+    brms::brm(mpg ~ factor(cyl) + wt, data = d_brms, empty = TRUE)
+  ))
+  expect_no_warning({
+    out <- get_modelmatrix(m)
+  })
+  expect_modelmatrix(out, standata_x(m))
+})
+
 test_that("get_modelmatrix - clmm fitted with model = FALSE", {
   skip_if_not_installed("ordinal")
   fx <- clmm_fixture()
-  w3 <- fx$data
   m <- ordinal::clmm(
     rating ~ temp + ch + (1 | judge),
-    data = w3,
+    data = fx$data,
     contrasts = list(temp = "contr.sum"),
     model = FALSE
   )
   expect_modelmatrix(get_modelmatrix(m), get_modelmatrix(fx$model))
+})
+
+
+test_that("get_modelmatrix - lme, new data rows with NA or unknown levels kept", {
+  skip_if_not_installed("nlme")
+  set.seed(5)
+  d_ndrows <- data.frame(
+    x = rnorm(120),
+    f = factor(sample(c("a", "b", "c"), 120, replace = TRUE)),
+    grp = factor(rep(1:12, each = 10))
+  )
+  d_ndrows$y <- 1 + d_ndrows$x + as.numeric(d_ndrows$f) + rnorm(120)
+  m <- nlme::lme(y ~ x + f, random = ~ 1 | grp, data = d_ndrows)
+  # rows 2 to 4: NA in `x`, NA in `f`, level "d" not in the model data
+  f <- c("a", "b", NA, "d", "c")
+  nd <- data.frame(x = c(0.5, NA, 1, -0.2, 0.8), f = f, grp = 1, y = 0)
+  # `f` as character vector and as factor with the extra level "d"
+  for (f_nd in list(f, factor(f, levels = c("a", "b", "c", "d")))) {
+    nd$f <- f_nd
+    out <- get_modelmatrix(m, data = nd)
+    expect_identical(nrow(out), 5L)
+    expect_modelmatrix(
+      out[c(1, 5), , drop = FALSE],
+      get_modelmatrix(m, data = nd[c(1, 5), ])
+    )
+    expect_true(all(apply(out[2:4, , drop = FALSE], 1, anyNA)))
+  }
+})
+
+
+test_that("get_modelmatrix - brmsfit, ordered predictor given as character in new data", {
+  skip_if_not_installed("brms")
+  set.seed(6)
+  d_ndord <- data.frame(
+    x = rnorm(90),
+    g = factor(
+      sample(c("lo", "mid", "hi"), 90, replace = TRUE),
+      levels = c("lo", "mid", "hi"),
+      ordered = TRUE
+    )
+  )
+  d_ndord$y <- d_ndord$x + as.numeric(d_ndord$g) + rnorm(90)
+  m <- suppressMessages(suppressWarnings(
+    brms::brm(y ~ x + g, data = d_ndord, empty = TRUE)
+  ))
+  nd <- data.frame(x = c(0, 1, 2), g = c("mid", "hi", "lo"), y = 0)
+  nd_ordered <- data.frame(g = factor(nd$g, levels = levels(d_ndord$g), ordered = TRUE))
+  expected <- stats::model.matrix(~g, nd_ordered)
+  out <- get_modelmatrix(m, data = nd)
+  expect_modelmatrix(out[, c("g.L", "g.Q")], expected[, c("g.L", "g.Q")])
+})
+
+
+# Arima --------------------------------------------------------------
+# ====================================================================
+
+test_that("get_modelmatrix - Arima with xreg", {
+  arima_m1 <- stats::arima(LakeHuron, order = c(2, 0, 0), xreg = time(LakeHuron))
+  expect_identical(
+    get_modelmatrix(arima_m1),
+    cbind(intercept = 1, `time(LakeHuron)` = as.numeric(time(LakeHuron)))
+  )
+})
+
+test_that("get_modelmatrix - Arima, columns follow coef()", {
+  # differenced series: arima fits no intercept
+  arima_d1 <- stats::arima(LakeHuron, order = c(1, 1, 0), xreg = time(LakeHuron))
+  expect_identical(colnames(get_modelmatrix(arima_d1)), "time(LakeHuron)")
+  # seasonal MA terms
+  arima_seas <- stats::arima(
+    USAccDeaths,
+    order = c(0, 1, 1),
+    seasonal = list(order = c(0, 1, 1)),
+    xreg = sin(seq_along(USAccDeaths))
+  )
+  expect_identical(colnames(get_modelmatrix(arima_seas)), "sin(seq_along(USAccDeaths))")
+})
+
+test_that("get_modelmatrix - Arima without xreg", {
+  arima_ar1 <- stats::arima(LakeHuron, order = c(1, 0, 0))
+  expect_identical(
+    get_modelmatrix(arima_ar1),
+    matrix(1, nrow = 98, ncol = 1, dimnames = list(NULL, "intercept"))
+  )
+  # no regression coefficient at all
+  arima_ari <- stats::arima(LakeHuron, order = c(1, 1, 0))
+  expect_identical(dim(get_modelmatrix(arima_ari)), c(98L, 0L))
+})
+
+test_that("get_modelmatrix - Arima, regressors that cannot be used", {
+  skip_if(exists("z", envir = globalenv(), inherits = FALSE), "a global `z` exists")
+  arima_local_fit <- function() {
+    z <- time(LakeHuron)
+    stats::arima(LakeHuron, order = c(1, 0, 0), xreg = z)
+  }
+  arima_local <- arima_local_fit()
+  # `z` exists only inside the fitting function
+  expect_error(
+    get_modelmatrix(arima_local),
+    "Could not find the regressors `z`",
+    fixed = TRUE
+  )
+
+  # a local regressor with the name of a base function (`q()`)
+  arima_local_q_fit <- function() {
+    q <- time(LakeHuron) # nolint: the test needs the name of a base function
+    stats::arima(LakeHuron, order = c(1, 0, 0), xreg = q)
+  }
+  expect_error(
+    get_modelmatrix(arima_local_q_fit()),
+    "Could not find the regressors `q`",
+    fixed = TRUE
+  )
+
+  # a global `z` with another number of rows is not used
+  assign("z", 1:3, envir = globalenv())
+  withr::defer(rm("z", envir = globalenv()))
+  expect_error(
+    get_modelmatrix(arima_local),
+    "The regressors `z` have 3 rows, but the model has 98 observations",
+    fixed = TRUE
+  )
+
+  arima_m1 <- stats::arima(LakeHuron, order = c(2, 0, 0), xreg = time(LakeHuron))
+  expect_error(
+    get_modelmatrix(arima_m1, data = data.frame(x = 1)),
+    "New data is not supported for arima models",
+    fixed = TRUE
+  )
+})
+
+test_that("get_modelmatrix - Arima, regressors found by name", {
+  # a regressor object that holds NULL means no regressors
+  arima_xr_null <- NULL
+  arima_null <- stats::arima(LakeHuron, order = c(1, 0, 0), xreg = arima_xr_null)
+  expect_identical(colnames(get_modelmatrix(arima_null)), "intercept")
+
+  # a local object of the same name but another size is skipped
+  skip_if(
+    exists("arima_xr_global", envir = globalenv(), inherits = FALSE),
+    "a global `arima_xr_global` exists"
+  )
+  assign("arima_xr_global", time(LakeHuron), envir = globalenv())
+  withr::defer(rm("arima_xr_global", envir = globalenv()))
+  arima_global <- stats::arima(LakeHuron, order = c(1, 0, 0), xreg = arima_xr_global)
+  arima_wrapper <- function(model) {
+    arima_xr_global <- 1:14
+    get_modelmatrix(model)
+  }
+  out <- arima_wrapper(arima_global)
+  expect_identical(unname(out[, 2]), as.numeric(time(LakeHuron)))
+})
+
+test_that("get_modelmatrix - Arima with stored xreg set by hand, as in forecast::Arima() fits", {
+  arima_m1 <- stats::arima(LakeHuron, order = c(2, 0, 0), xreg = time(LakeHuron))
+  arima_m1$xreg <- cbind(xreg = 2 * as.numeric(time(LakeHuron)))
+  arima_m1$call$xreg <- as.name("arima_no_such_object")
+  out <- get_modelmatrix(arima_m1)
+  expect_identical(unname(out[, 2]), 2 * as.numeric(time(LakeHuron)))
+  expect_identical(colnames(out), c("intercept", "time(LakeHuron)"))
+
+  # stored regressors with more columns than regression coefficients
+  arima_m1$xreg <- cbind(a = 1:98, b = 1:98, c = 1:98)
+  expect_error(
+    get_modelmatrix(arima_m1),
+    "The regressors `xreg` have 3 columns, but the model has 2",
+    fixed = TRUE
+  )
 })

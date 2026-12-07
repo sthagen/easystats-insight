@@ -267,27 +267,37 @@ get_predicted.default <- function(
   dot_args[["type"]] <- NULL
 
   # 1. step: predictions
-  predict_args <- compact_list(list(
-    x,
-    newdata = my_args$data,
-    type = my_args$type,
-    dot_args
-  ))
-  predictions <- .safe(do.call("predict", predict_args))
+  short_args <- compact_list(list(x, newdata = my_args$data, type = my_args$type))
+  dot_args <- compact_list(dot_args)
+  predictions <- .safe(do.call("predict", c(short_args, dot_args)))
 
-  # may fail due to invalid "dot_args", so try shorter argument list
-  if (is.null(predictions)) {
-    predictions <- .safe(
-      do.call(
-        "predict",
-        compact_list(list(x, newdata = my_args$data, type = my_args$type))
-      )
-    )
+  # may fail due to invalid "dot_args", or "dot_args" may change the shape of
+  # the predictions (like `se.fit`), so try shorter argument list
+  if (
+    is.null(predictions) ||
+      (length(dot_args) > 0 && !.one_value_per_row(predictions, my_args$data))
+  ) {
+    short_predictions <- .safe(do.call("predict", short_args))
+    if (
+      !is.null(short_predictions) &&
+        (is.null(predictions) || !.same_shape(predictions, short_predictions))
+    ) {
+      predictions <- short_predictions
+    }
   }
 
-  # still fails? try fitted()
+  # still fails? try fitted(). The fitted values belong to the model data, so
+  # for new data we only use them if the new data has the same rows and holds
+  # all predictor columns of the model data with the same values.
   if (is.null(predictions)) {
-    predictions <- .safe(do.call("fitted", predict_args))
+    predictions <- .safe(do.call("fitted", short_args))
+    new_data <- data
+    if (is.null(new_data)) {
+      new_data <- list(...)$newdata
+    }
+    if (!is.null(new_data) && !is.null(predictions) && !.is_model_data(x, new_data, predictions)) {
+      predictions <- NULL
+    }
   }
 
   # stop here if we have no predictions
@@ -430,7 +440,11 @@ get_predicted.lm <- function(
   )
 
   # 4. step: final preparation
-  .get_predicted_out(out$predictions, my_args = my_args, ci_data = out$ci_data)
+  predictions <- .get_predicted_out(out$predictions, my_args = my_args, ci_data = out$ci_data)
+  if (inherits(x, "mlm") && is.data.frame(predictions) && !is.null(out$ci_data)) {
+    attr(predictions, "ci_data") <- out$ci_data
+  }
+  predictions
 }
 
 #' @export
@@ -1183,6 +1197,43 @@ get_predicted.phylolm <- function(
 
   class(predictions) <- c("get_predicted", class(predictions))
   predictions
+}
+
+
+# TRUE if two results of predict() have the same shape
+.same_shape <- function(a, b) {
+  is.list(a) == is.list(b) &&
+    identical(dim(a), dim(b)) &&
+    length(a) == length(b)
+}
+
+
+# TRUE if `predictions` is a vector with one value per row of `data`.
+.one_value_per_row <- function(predictions, data) {
+  !is.null(data) &&
+    is.atomic(predictions) &&
+    is.null(dim(predictions)) &&
+    length(predictions) == NROW(data)
+}
+
+
+# TRUE if `data` has as many rows as the model data and holds all of its
+# columns except the response, with the same values. The fitted values
+# (`predictions`) are then taken to belong to the rows of `data`.
+.is_model_data <- function(x, data, predictions) {
+  model_data <- .safe(get_data(x, verbose = FALSE))
+  if (is.null(model_data) || NROW(predictions) != nrow(model_data) || nrow(data) != nrow(model_data)) {
+    return(FALSE)
+  }
+  predictors <- setdiff(colnames(model_data), .safe(find_response(x, combine = FALSE)))
+  if (!length(predictors) || !all(predictors %in% colnames(data))) {
+    return(FALSE)
+  }
+  isTRUE(all.equal(
+    as.data.frame(data)[predictors],
+    as.data.frame(model_data)[predictors],
+    check.attributes = FALSE
+  ))
 }
 
 

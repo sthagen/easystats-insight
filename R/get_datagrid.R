@@ -20,7 +20,8 @@
 #' `length` values covering that range (see 'Examples'). Possible options for
 #' `by` are:
 #' - **Select variables only:**
-#'   - `"all"`, which will include all variables or predictors.
+#'   - `"all"`, which will include all variables or predictors. For models from
+#'     *nlme*, variables that only the correlation structure uses are left out.
 #'   - a character vector of one or more variable or predictor names, like
 #'     `c("Species", "Sepal.Width")`, which will create a grid of all
 #'     combinations of unique values.
@@ -844,6 +845,15 @@ get_datagrid.default <- function(
       }
     }
 
+    # drop variables only used in the correlation structure, unless requested
+    # in `by`. Predictions do not use the correlation structure.
+    correlation_only <- .correlation_only_variables(x)
+    if (length(correlation_only)) {
+      by_names <- trim_ws(gsub("=.*$", "", by))
+      correlation_only <- setdiff(correlation_only, by_names)
+      data <- data[!colnames(data) %in% correlation_only]
+    }
+
     # user wants to include all predictors?
     if (all(by == "all")) {
       by <- colnames(data)
@@ -1257,7 +1267,7 @@ get_datagrid.comparisons <- get_datagrid.slopes
           if (is.null(n_to_sample) || is.na(n_to_sample) || !length(n_to_sample)) {
             format_error(
               "The token `sample` must be followed by the number of samples to be drawn, e.g. `[sample 15]`."
-            ) # nolint
+            )
           }
           by_expression <- paste0(
             "c(",
@@ -1276,7 +1286,7 @@ get_datagrid.comparisons <- get_datagrid.slopes
               ",",
               round(center + spread, digits),
               ")"
-            ) # nolint
+            )
           } else if (parts == "mad") {
             center <- stats::median(x, na.rm = TRUE)
             spread <- stats::mad(x, na.rm = TRUE)
@@ -1288,7 +1298,7 @@ get_datagrid.comparisons <- get_datagrid.slopes
               ",",
               round(center + spread, digits),
               ")"
-            ) # nolint
+            )
           } else if (parts == "fivenum") {
             by_expression <- paste0(
               "c(",
@@ -1297,7 +1307,7 @@ get_datagrid.comparisons <- get_datagrid.slopes
                 collapse = ","
               ),
               ")"
-            ) # nolint
+            )
           } else if (parts == "quartiles") {
             by_expression <- paste0(
               "c(",
@@ -1306,7 +1316,7 @@ get_datagrid.comparisons <- get_datagrid.slopes
                 collapse = ","
               ),
               ")"
-            ) # nolint
+            )
           } else if (parts == "terciles") {
             by_expression <- paste0(
               "c(",
@@ -1318,7 +1328,7 @@ get_datagrid.comparisons <- get_datagrid.slopes
                 collapse = ","
               ),
               ")"
-            ) # nolint
+            )
           } else if (parts == "terciles2") {
             by_expression <- paste0(
               "c(",
@@ -1330,7 +1340,7 @@ get_datagrid.comparisons <- get_datagrid.slopes
                 collapse = ","
               ),
               ")"
-            ) # nolint
+            )
           } else if (parts == "pretty") {
             by_expression <- paste0(
               "c(",
@@ -1715,7 +1725,7 @@ get_datagrid.comparisons <- get_datagrid.slopes
       labs <- ifelse(
         sign(spread) == -1,
         paste(spread, "SD"),
-        ifelse(sign(spread) == 1, paste0("+", spread, " SD"), "Mean") # nolint
+        ifelse(sign(spread) == 1, paste0("+", spread, " SD"), "Mean")
       )
     } else {
       disp <- stats::mad(x, na.rm = TRUE)
@@ -1723,7 +1733,7 @@ get_datagrid.comparisons <- get_datagrid.slopes
       labs <- ifelse(
         sign(spread) == -1,
         paste(spread, "MAD"),
-        ifelse(sign(spread) == 1, paste0("+", spread, " MAD"), "Median") # nolint
+        ifelse(sign(spread) == 1, paste0("+", spread, " MAD"), "Median")
       )
     }
     out <- round(center + spread * disp, digits)
@@ -1831,6 +1841,24 @@ get_datagrid.comparisons <- get_datagrid.slopes
   }
 
   data
+}
+
+
+# variables of the correlation structure of nlme models (lme, gls and the
+# classes that inherit from these) that no other model part uses
+.correlation_only_variables <- function(x) {
+  if (!inherits(x, c("lme", "gls"))) {
+    return(NULL)
+  }
+  model_vars <- .safe(find_variables(x, effects = "all", verbose = FALSE))
+  if (!object_has_names(model_vars, "correlation")) {
+    return(NULL)
+  }
+  other_vars <- unlist(
+    model_vars[names(model_vars) != "correlation"],
+    use.names = FALSE
+  )
+  setdiff(model_vars$correlation, other_vars)
 }
 
 

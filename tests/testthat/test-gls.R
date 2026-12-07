@@ -29,11 +29,13 @@ test_that("model_info", {
 })
 
 test_that("find_predictors", {
+  # `Mare` groups the correlation structure, it is no fixed predictor
+  expect_identical(find_predictors(m1), list(conditional = "Time"))
+  expect_identical(find_predictors(m1, flatten = TRUE), "Time")
   expect_identical(
-    find_predictors(m1),
+    find_predictors(m1, effects = "all"),
     list(conditional = "Time", correlation = "Mare")
   )
-  expect_identical(find_predictors(m1, flatten = TRUE), c("Time", "Mare"))
   expect_null(find_predictors(m1, effects = "random"))
 })
 
@@ -80,21 +82,20 @@ test_that("find_formula", {
 })
 
 test_that("find_terms", {
-  expect_equal(
+  expect_identical(
     find_terms(m1),
     list(
       response = "follicles",
       conditional = c("sin(2 * pi * Time)", "cos(2 * pi * Time)"),
-      correlation = c("1", "Mare")
+      correlation = "Mare"
     )
   )
-  expect_equal(
+  expect_identical(
     find_terms(m1, flatten = TRUE),
     c(
       "follicles",
       "sin(2 * pi * Time)",
       "cos(2 * pi * Time)",
-      "1",
       "Mare"
     )
   )
@@ -143,4 +144,40 @@ test_that("is_multivariate", {
 
 test_that("find_statistic", {
   expect_identical(find_statistic(m1), "t-statistic")
+})
+
+
+# correlation part, read from the fitted correlation structure ----------------
+
+test_that("find_formula, gls, correlation structure without `form`", {
+  # without `form`, the fitted formula is `~1`, which has no variable
+  m <- nlme::gls(distance ~ age, data = nlme::Orthodont, correlation = nlme::corAR1())
+  expect_named(find_formula(m), "conditional")
+})
+
+test_that("find_formula, gls, phylogenetic structure object, easystats/insight#189", {
+  skip_if_not_installed("ape")
+  set.seed(123)
+  gls_tree <- ape::rtree(10)
+  gls_phylo_d <- data.frame(
+    y = rnorm(10),
+    x = rnorm(10),
+    row.names = gls_tree$tip.label
+  )
+  gls_corr_brownian <<- ape::corBrownian(phy = gls_tree)
+  withr::defer(rm(gls_corr_brownian, envir = globalenv()))
+  m <- suppressWarnings(nlme::gls(
+    y ~ x,
+    data = gls_phylo_d,
+    correlation = gls_corr_brownian
+  ))
+  # the structure has no `form`, so its fitted formula `~1` has no variable
+  expect_no_error(find_formula(m))
+  expect_named(find_formula(m), "conditional")
+})
+
+
+test_that("get_datagrid, gls, correlation grouping", {
+  expect_named(get_datagrid(m1), "Time")
+  expect_named(get_datagrid(m1, by = "Mare"), c("Mare", "Time"))
 })

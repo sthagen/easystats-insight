@@ -1,5 +1,262 @@
 # insight (devel)
 
+## Changes
+
+* `get_predicted_ci()` and `get_predicted()` now return Wald confidence
+  intervals by response for multivariate linear models (#402).
+
+* `format_table(group_in_parameter = TRUE)` includes grouping factors in
+  random-effect standard deviation and correlation labels (#406).
+
+* `format_table()` with `select = "ci"` or another layout with the `{ci}` token
+  now shows the CI level in the column name, for example
+  `"Coefficient (95% CI)"` instead of `"Coefficient (CI)"`. If the CI level is
+  not known, the name still shows `"CI"`.
+
+## Bug fixes
+
+* `get_predicted()` now returns response means and confidence intervals for
+  extended-support beta regression models from *betareg* (#1121).
+
+* `get_varcov()` for *pscl* hurdle and zero-inflated models now keeps component
+  prefixes so covariance labels match `get_parameters()`. Single-coefficient
+  components return a 1 by 1 matrix (#1291).
+
+* Fixed a bug in `get_loglikelihood()` with adjustment that caused incorrect
+  Jacobian adjustments for `identity` and `expm1` response transformations, as
+  well as for unweighted models with other transformations such as `log(x + 1)`
+  or `log(log(x))`.
+
+* `check_if_installed()` now reports the original load error when an installed
+  package cannot be loaded. Installation prompts only include packages that are
+  missing or require an update (easystats/performance#692).
+
+* `get_modelmatrix()` for *brms* models now keeps the interaction and
+  transformed terms of the population-level formula. Before, it used only the
+  variables of the formula. Columns for interactions such as `Days:grpb` were
+  missing, and terms such as `log(Days + 1)` or `poly(Days, 2)` gave a column
+  of the untransformed variable. The columns now take the names of the *brms*
+  coefficients, for example `logBase` for `log(Base)`, and the intercept
+  column stays `(Intercept)`. `offset()` terms no longer add a column. This
+  also fixes `get_variance()` for these models. If the number of columns
+  differed from the number of coefficients, it returned `NULL`. If the numbers
+  matched, it returned a wrong `var.fixed`. Its `var.random` also left out a
+  random slope on a transformed term, such as `(1 + log(Base) | patient)`,
+  when `log(Base)` was also a population-level term.
+
+* `null_model()` now works for *brms* models. Before, it returned `NULL`, so
+  `get_variance()` returned a `var.distribution` of 0 for every non-Gaussian
+  *brms* mixed model unless a null model was passed by hand. Results of
+  functions that use it, such as `performance::r2_nakagawa()` and
+  `performance::icc()`, were wrong for these models: the adjusted ICC was 1.
+
+* Fixed issue in `get_statistic()` when the (model) object had no appropriate
+  `summary()` method.
+
+* If `ci_brackets` was not `TRUE` or `ci_separator` was not `", "`,
+  `format_table()` with `select = "ci"` or another layout with the CI tokens
+  showed the CI limits twice, for example `2 (1.00, 3.00, 1.00, 3.00)`. The
+  `{ci}` token now also uses `ci_separator`.
+
+* `get_data()` for `forecast::Arima()` models returned the regressors (`xreg`)
+  instead of the time series, or `NULL` for models without regressors. It now
+  returns the time series. Some `stats::arima()` series have the name of a
+  function, such as `q`. If `get_data()` cannot find such a series, it now
+  returns `NULL` instead of that function.
+
+# insight 1.7.0
+
+## Changes
+
+* `get_predicted()` with `ci_method = "satterthwaite"` or
+  `ci_method = "kenward-roger"` is faster for `lmerMod` models. The steps that
+  are the same for every row of the data are now computed once. The results
+  do not change.
+
+## Bug fixes
+
+* Tweak test tolerance to fix CRAN check errors.
+
+* Fixed issue, where `get_df(type = "model")` and `n_parameters()` did not
+  include absorbed parameters for models of class `lm_robust`.
+
+# insight 1.6.1
+
+## New supported models
+
+* Support for models of class `nlme` from `nlme::nlme()`. `find_formula()`
+  returns the same parts as for `lme4::nlmer()` models: `conditional`,
+  `nonlinear` and `random`. `conditional` has the response and the covariates
+  of the fixed-effect parameter formulas. `nonlinear` has the nonlinear model,
+  and `random` has the random part. As for `nlme::lme()` models,
+  `find_formula()` also returns a `correlation` part. Functions that use the
+  formula, like `find_variables()`, `get_response()`, `get_random()` and
+  `get_predicted()`, now work for these models. `get_predicted()` returns standard errors and
+  confidence intervals for predictions, computed with the delta method from
+  the Jacobian of `predict()` with respect to the fixed effects. Prediction
+  intervals are not yet supported. `get_variance()` returns `NULL` with a
+  message, because the random effects are on the scale of the nonlinear
+  parameters.
+
+## Changes
+
+* `find_predictors()`, `find_variables()`, `find_terms()` and `clean_names()`
+  no longer return the nonlinear parameters as variables for models from
+  `stats::nls()`, `lme4::nlmer()` and `nlme::nlme()`. For the nonlinear
+  formula, `find_terms()` now returns the same as `find_variables()`, so
+  transformations like `log(conc)` are no longer returned there.
+  `find_parameters()` for `nls` models now returns the coefficients, not the
+  variables (#350).
+
+* `find_predictors()` and `find_variables()` no longer return the grouping
+  factor of a correlation structure, like `Subject` in
+  `corAR1(form = ~ age | Subject)`, as fixed predictor for models from *nlme*
+  and `MASS::glmmPQL()`. It is still returned for `effects = "all"`.
+  `get_datagrid()` no longer includes variables that are only used in the
+  correlation structure, unless requested in `by`.
+
+* `find_formula()` for models from `nlme::lme()`, `nlme::gls()`,
+  `nlme::nlme()` and `MASS::glmmPQL()` now reads the `correlation` part from
+  the fitted correlation structure, not from the model call. Before, a
+  structure object that was created inside a function gave an error or no
+  `correlation` part. A `form` that was not a named argument gave no
+  `correlation` part. A global structure object that was changed after the fit
+  gave the changed formula. A structure without `form` now returns the
+  grouping that the model used, like `~1 | Subject`. `find_variables()` and
+  `find_predictors()` with `effects = "all"` then also return that grouping
+  factor as a `correlation` variable.
+  If that formula has no variable, like `~1` for `gls()` models, there is no
+  `correlation` part.
+
+* `get_parameters()` for *lavaan* models, and for *blavaan* models with
+  `summary = TRUE`, now returns standardized parameters only for
+  `standardize = TRUE`, as it does for the posterior draws of *blavaan* models.
+  Before, values such as `1` or `"TRUE"` also returned standardized
+  parameters, and values such as `"yes"`, `NA` or `NULL` gave an error.
+
+* `get_modelmatrix()` now works for models from `stats::arima()` (#1274). It
+  returns the columns of the `xreg` regressors, named like the coefficients.
+  For a model with an intercept, the first column is the intercept.
+  `stats::arima()` does not store `xreg`, so it is evaluated from the model
+  call. The objects in `xreg` must be visible from where `get_modelmatrix()` is
+  called, or from the global environment, and must be unchanged. Models from
+  `forecast::Arima()` use their stored regressors. A `data` argument gives an
+  error, because new data is not supported.
+
+## Bug fixes
+
+* `get_data()` for multivariate models from package _brms_ now also returns
+  the predictors of distributional parameters, such as `sigma ~ z`, when the
+  data are taken from the model frame. This is the case for models fitted with
+  `brm_multiple()`. Before, these columns were missing.
+
+* `get_predicted()` now passes arguments in `...` to `predict()` for models
+  that use the default method, like *betareg*. Before, these arguments were
+  ignored, e.g. `at` for `type = "quantile"`. If `predict()` fails with these
+  arguments, or they change the shape of the predictions (like `se.fit`),
+  predictions are computed without them.
+
+* `is_converged()` for `coxph` models now returns `FALSE` with a message that
+  convergence cannot be assessed in two more cases. In the first case, the
+  call does not write the formula as a `~` expression, such as
+  `coxph(f, ...)`. A control argument of this call uses a variable. Before,
+  `is_converged()` evaluated these arguments in the environment of the
+  formula. For a model fitted inside a function, an object with the same name
+  in that environment gave other control values than the fit used.
+  Models of this kind that were assessed correctly before, for example in
+  top-level code, now also return `FALSE`. The second case is a right-censored
+  single-state model with a `strata()` term whose strata variable now puts
+  observations in other strata. Before, `is_converged()` flagged coefficients
+  as infinite by mistake. The second case does not apply to models fitted with
+  `model = TRUE` or `x = TRUE`.
+
+* `get_sigma()` for models from package _VGAM_ now returns the standard
+  deviation parameter of families that have one, such as `uninormal()`,
+  `tobit()` or `binormal()`. Before, it returned a wrong value. A model with
+  more than one standard deviation parameter returns one value for each. If
+  the standard deviation is modeled with predictors, `get_sigma()` returns
+  `NULL`.
+
+* `get_loglikelihood()` for `mgcv::gamm()` and `gamm4::gamm4()` models now
+  returns the log-likelihood of the mixed model part (`$lme` or `$mer`), which
+  includes the random effects. Before, it used only the `$gam` part. For
+  `gamm()` models fitted by PQL, it now returns `NA` with a warning, because
+  the log-likelihood of the PQL working model is not the one of the GAMM.
+
+* `get_loglikelihood()` for `nlme::lme()` and `nlme::gls()` models fitted by
+  REML now returns the ML log-likelihood with `estimator = "ML"`. Before,
+  `estimator` was ignored.
+
+* `is_converged()` for `coxph` models now returns `FALSE` with a message that
+  convergence cannot be assessed in three more cases. The first case is a
+  model without events. Before, a right-censored model without events gave
+  `TRUE`. The second case is a right-censored model whose predictor data
+  changed after the fit. Before, the result depended on the change: `TRUE`,
+  coefficients flagged as infinite, or a message that the score vector was
+  not computed. Models fitted with `model = TRUE` are not affected. The third
+  case is a model object with a missing number of iterations or missing
+  variances. Before, these gave an error or `TRUE`. A model without events
+  and without predictors now returns `TRUE`, as other null models. Before, it
+  returned `FALSE`. With `verbose = FALSE`, `is_converged()` now also gives
+  no message for models that it does not support.
+
+* `is_converged()` for `coxph` models now assesses models from
+  `survival::clogit()` fitted with `method = "efron"` or `method = "breslow"`.
+  Before, it returned `NULL`. Models from `clogit()` with predictors and the
+  default `method = "exact"` now return `FALSE` with a message that
+  convergence cannot be assessed. Single-state counting-process models fitted with `y = FALSE`
+  are now assessed. The check for changed predictor data now also runs for
+  multi-state models with right-censored data. If transitions share a
+  baseline hazard or the model was fitted with `x = TRUE`, it does not run.
+  It also runs for models with factor predictors or a
+  `strata()` term, which skipped it before. A change to the `strata()`
+  variable of a multi-state model is still not detected. If the predictor
+  data of these models changed after the fit, they now return `FALSE` with a
+  message that convergence cannot be assessed. Before, the result depended on
+  the change, and coefficients were flagged as infinite by mistake. A model
+  object with zero iterations now also returns `FALSE` with this message. If
+  the data of the model can be read, the message no longer suggests to refit
+  the model with `model = TRUE`.
+
+* `link_inverse()` and `link_function()` now work for brms custom families with
+  brms-only links like `softplus` or `squareplus`.
+
+* `export_table(format = "html")` now applies `align` to the columns that the
+  table shows, in the order shown. `align = "left"`, `"right"` or `"center"`
+  aligns all columns. Before, `export_table()` read these words as one
+  character per column, and it gave an error for tables with fewer columns
+  than letters. A string with one character per column skips the characters
+  of the group columns (like `Component` or the `by` columns). Before, this
+  worked only without `rowname_col`, and a group column with one value gave
+  an error. A string with fewer characters now applies to the shown
+  columns only. Columns that `column_groups` moves under a spanner take the
+  character of their shown position. Extra characters are ignored.
+
+* If one group column has one value, or a `by` column is not in the data,
+  `export_table(format = "html")` now makes row groups from the other group
+  columns with two or more values. Before, it made no row groups in these
+  cases. With `row_groups`, it still makes no row groups in these cases.
+
+* `export_table(format = "html")` for a list of data frames with an `Effects`
+  column now labels the row groups with the table captions only, like
+  `"Fixed Effects"`. Before, the labels repeated the `Effects` value, like
+  `"fixed - Fixed Effects"`. If the `Effects` column has one value for each
+  caption, `export_table()` removes it. Otherwise, it is kept. For lists with
+  an `Effects` or `Component` column, the first caption is no longer also used
+  as the table title.
+
+* `get_variance()` no longer returns `NULL` for models from `MASS::glmmPQL()`.
+  `get_modelmatrix()` failed for these models with the error
+  `object 'zz' not found`, because the model terms have the working response
+  of the fitting algorithm.
+
+* `null_model()` now works for models from `nlme::lme()` and
+  `MASS::glmmPQL()`. Before, it failed, so `get_variance()` returned a
+  distribution-specific variance of 0 for `glmmPQL` models of families such as
+  Poisson.
+
+# insight 1.6.0
+
 ## New supported models
 
 * Support for models of class `glmmTMB` fitted with the new `ordinal()`
@@ -14,6 +271,28 @@
   `ordinal::clmm()`.
 
 ## Changes
+
+* `is_converged()` now supports `CmdStanMCMC` models from *cmdstanr*, with the
+  same checks and thresholds as for other Stan models. The values come from
+  the `$diagnostic_summary()` and `$summary()` methods of the model. Other
+  *cmdstanr* models, for example from `$variational()` or `$optimize()`,
+  return `FALSE` with a message. `stanfit` models from `rstan::read_stan_csv()`
+  store the maximum treedepth outside `control`. For these models,
+  `is_converged()` counts treedepth hits against this stored maximum, not
+  against the default of 10.
+
+* `get_parameters()` for *lavaan* and *blavaan* models gets a `type` argument
+  (in `...`). If `standardize = TRUE` and `type` is given, it is passed to
+  `lavaan::standardizedSolution()` or `blavaan::standardizedPosterior()`, for
+  example `type = "std.lv"` or `type = "std.nox"`. The default is still
+  `"std.all"`.
+
+* `get_variance()` for `nlme::lme()` models now returns `cor.slopes`, the
+  correlations between random slopes, as for *lme4* models. Before, it was
+  missing. This works for nested and non-nested grouping factors with general
+  covariance blocks (`pdSymm` and the default `pdLogChol`). Blocks of class
+  `pdDiag` or `pdIdent` do not estimate correlations, so they add no entry to
+  `cor.slopes`.
 
 * `export_table(format = "html")` passes arguments of `gt::gt()` from `...`
   to `gt::gt()`, for example `id` or `rowname_col` (#631).
@@ -42,6 +321,66 @@
 
 ## Bug fixes
 
+* `find_parameters()` and `clean_parameters()` now work for multivariate
+  *brms* models with addition terms in the response, such as `resp_weights()`
+  or `trials()`. Before, `find_parameters()` returned empty elements with
+  wrong response names, and `clean_parameters()` gave an error
+  (easystats/bayestestR#700).
+
+* If you use the hidden `variable` argument with `summary = TRUE`,
+  `get_parameters()` for *brms* models no longer fails with the error
+  `object 'parms' not found`. The summary then has the columns `Parameter` and
+  `Estimate`.
+
+* `get_predicted()` for zero-inflated *glmmTMB* models no longer fails for
+  population-level predictions (`include_random = FALSE`, or a model without
+  random effects) when the data object of the model call was changed or
+  removed after the fit. Also, `get_predicted()` for zero-inflated *glmmTMB*
+  and *pscl* models now accepts new data in the `newdata` argument. Before, it
+  gave the error `formal argument "newdata" matched by multiple actual
+  arguments`.
+
+* `null_model()` now works when the model was fitted inside a function and its
+  call uses a local object other than the data, for example
+  `family = fam`. Before, it returned `NULL` for mixed models and gave an error
+  for other models (easystats/performance#145).
+
+* `find_random_slopes()` no longer reports a grouping factor or a *brms*
+  correlation id as a random slope because its name is part of a slope name.
+  An example is `p` in `(0 + Intercept | p | g)`. For *brms* models, the
+  explicit `Intercept` is no longer a random slope. Before, `get_variance()` warned
+  that random slopes were not present as fixed effects for these models.
+
+* `get_modelmatrix()` with new `data` for *nlme* (`lme`, `gls`), `clmm` and
+  *brms* models returns one row per data row. A row with a missing value or a
+  factor level that the model data does not have holds `NA` values. Before, it
+  was dropped. For *brms* models, an ordered factor given as a character
+  vector in `data` gets the polynomial contrasts of the model.
+
+* `get_predicted()` with new `data` for `lme` and `gls` models returns `NA` for
+  rows with a missing value or a factor level that the model data does not have
+  in a fixed-effect predictor, with a warning. If no row can be predicted, it
+  returns `NULL` with a warning. Before, such a row made `get_predicted()`
+  return the predictions for the model data. If `data` has no grouping column,
+  `lme` models give population-level predictions, as for *lme4* models.
+
+* `get_predicted()` for `lme` and `gls` models uses the `ci` argument, with or
+  without new `data`. As for other models, the default `ci = NULL` returns no
+  intervals or standard errors. Before, the interval level did not follow
+  `ci`. For `lme` models, an explicit `level` argument is passed to
+  `predict()`.
+
+* The confidence intervals of `get_predicted()` for `lme` models, with or
+  without new `data`, use one degree of freedom value for all rows, the
+  smallest of the values per coefficient. Before, the values per coefficient
+  were recycled against the predictions.
+
+* `get_predicted()` with new `data` for `clmm` models returns `NULL` with a
+  warning. Before, it returned the fitted values of the model data,
+  transformed with the inverse link. If `data` has the rows of the model data
+  and all of its predictor columns with the same values, the fitted values are
+  still returned.
+
 * `find_parameters()` for *brms* models again returns the standard deviations
   of smooth terms (`sds_*`) in the `smooth_terms` element. It also returns the
   simplex parameters of monotonic effects (`simo_*`) in the `simplex` element.
@@ -66,6 +405,14 @@
   not its first term no longer reports the intercept as a slope. Such a block,
   for example from `nlme::pdBlocked()`, now also has its intercept variance in
   `var.intercept`.
+
+* `get_variance()` for *lme4* models with uncorrelated random effects, for
+  example `(1 + Days || Subject)`, now includes the random-slope variance in
+  `var.random`. Before, `var.random` included only the random-intercept
+  variance. For nested grouping factors, for example
+  `(1 + Days || grp / subgrp)`, `var.random` was `NULL`. This also changes
+  `performance::r2_nakagawa()` and `performance::icc()` for these models
+  (#304, easystats/performance#428).
 
 * `export_table(format = "html")` for a list of data frames now shows the
   caption of each data frame as the label of its row group, and the footer of

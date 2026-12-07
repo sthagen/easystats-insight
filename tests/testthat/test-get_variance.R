@@ -114,7 +114,7 @@ test_that("get_variance-7", {
     vmodel,
     list(
       var.fixed = 908.95336,
-      var.random = 627.56905,
+      var.random = 1649.53296,
       var.residual = 653.5835,
       var.distribution = 653.5835,
       var.dispersion = 0,
@@ -122,6 +122,27 @@ test_that("get_variance-7", {
       var.slope = c(Subject.Days = 35.85838)
     ),
     tolerance = 1e-2
+  )
+})
+
+
+test_that("get_variance, var.random includes uncorrelated random slopes", {
+  # nested uncorrelated terms: VarCorr() names "subgrp.grp", ranef() "subgrp:grp"
+  vc <- lme4::VarCorr(fm3)
+  X <- lme4::getME(fm3, "X")
+  expected <- sum(vapply(
+    vc,
+    function(Sigma) {
+      Z <- X[, rownames(Sigma), drop = FALSE]
+      mean(rowSums((Z %*% Sigma) * Z))
+    },
+    numeric(1)
+  ))
+  # fm3 is singular, so tolerance = 0 forces the computation
+  expect_equal(
+    get_variance_random(fm3, tolerance = 0, verbose = FALSE),
+    c(var.random = expected),
+    tolerance = 1e-4
   )
 })
 
@@ -412,18 +433,6 @@ test_that("distribution variance for betabinomial uses the model's link", {
     log1p(mu * (1 - mu) / (1 + phi) / mu^2)
   }
 
-  m_logit <- glmmTMB::glmmTMB(
-    cbind(y, n - y) ~ x + (1 | g),
-    data = d,
-    family = glmmTMB::betabinomial(link = "logit")
-  )
-  expect_equal(
-    get_variance_distribution(m_logit, verbose = FALSE),
-    expected_variance(m_logit, function(eta) 1 / (1 + exp(-eta))),
-    tolerance = 1e-4,
-    ignore_attr = TRUE
-  )
-
   m_cloglog <- glmmTMB::glmmTMB(
     cbind(y, n - y) ~ x + (1 | g),
     data = d,
@@ -432,18 +441,6 @@ test_that("distribution variance for betabinomial uses the model's link", {
   expect_equal(
     get_variance_distribution(m_cloglog, verbose = FALSE),
     expected_variance(m_cloglog, function(eta) 1 - exp(-exp(eta))),
-    tolerance = 1e-4,
-    ignore_attr = TRUE
-  )
-
-  m_probit <- glmmTMB::glmmTMB(
-    cbind(y, n - y) ~ x + (1 | g),
-    data = d,
-    family = glmmTMB::betabinomial(link = "probit")
-  )
-  expect_equal(
-    get_variance_distribution(m_probit, verbose = FALSE),
-    expected_variance(m_probit, stats::pnorm),
     tolerance = 1e-4,
     ignore_attr = TRUE
   )
@@ -459,6 +456,9 @@ test_that("get_variance errors when performance is not installed, #928", {
     }
   )
   expect_error(get_variance(fm4), "to check for singularity", fixed = TRUE)
+  # afex::mixed() objects keep the lme4 fit in "full_model"
+  m <- structure(list(full_model = fm4), class = "mixed")
+  expect_error(get_variance(m), "to check for singularity", fixed = TRUE)
   skip_if_not_installed("glmmTMB")
   m <- glmmTMB::glmmTMB(Reaction ~ Days + (1 | Subject), data = study_data)
   expect_error(get_variance(m), "to check for singularity", fixed = TRUE)

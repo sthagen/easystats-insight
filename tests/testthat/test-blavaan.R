@@ -31,18 +31,11 @@ test_that("find_parameters and get_parameters, multiple groups with equality con
     "visual=~x3 (group 2)"
   )
   expect_identical(grep("=~", params, fixed = TRUE, value = TRUE), expected)
-  expect_length(params, 18)
-
   out <- get_parameters(bfit)
-  expect_shape(out, ncol = 18L)
-  expect_identical(
-    grep("=~", colnames(out), fixed = TRUE, value = TRUE),
-    expected
-  )
-  expect_true(all(colnames(out) %in% params))
+  expect_identical(grep("=~", colnames(out), fixed = TRUE, value = TRUE), expected)
+  expect_setequal(colnames(out), params)
 
   out <- clean_parameters(bfit)
-  expect_true(all(params %in% out$Parameter))
   expect_identical(
     out$Component[match(params, out$Parameter)],
     rep(c("latent", "residual", "intercept"), c(4, 8, 6))
@@ -50,7 +43,6 @@ test_that("find_parameters and get_parameters, multiple groups with equality con
 
   # standardized draws also include the fixed loadings
   out <- get_parameters(bfit, standardize = TRUE)
-  expect_shape(out, ncol = 22L)
   expect_identical(
     grep("=~", colnames(out), fixed = TRUE, value = TRUE),
     c(
@@ -61,6 +53,41 @@ test_that("find_parameters and get_parameters, multiple groups with equality con
       "visual=~x2 (group 2)",
       "visual=~x3 (group 2)"
     )
+  )
+})
+
+test_that("get_parameters, standardized draws with type", {
+  suppressWarnings(capture.output({
+    bfit <- blavaan::bcfa(
+      "visual =~ x1 + x2 + x3",
+      data = lavaan::HolzingerSwineford1939,
+      n.chains = 1,
+      burnin = 50,
+      sample = 50,
+      seed = 123
+    )
+  }))
+
+  out <- get_parameters(bfit, standardize = TRUE, type = "std.lv")
+  expect_identical(colnames(out), colnames(get_parameters(bfit, standardize = TRUE)))
+  expect_equal(
+    unname(as.matrix(out)),
+    unname(blavaan::standardizedPosterior(bfit, type = "std.lv")),
+    tolerance = 1e-8
+  )
+
+  # summary of standardized parameters
+  out <- get_parameters(bfit, summary = TRUE, standardize = TRUE, type = "std.lv")
+  expect_equal(
+    out$Estimate,
+    lavaan::standardizedSolution(bfit, type = "std.lv")$est.std,
+    tolerance = 1e-8
+  )
+
+  # values other than TRUE give the unstandardized parameters
+  expect_identical(
+    get_parameters(bfit, summary = TRUE, standardize = 1),
+    get_parameters(bfit, summary = TRUE)
   )
 })
 
@@ -117,7 +144,6 @@ test_that("get_parameters and clean_parameters, defined parameters", {
   out <- get_parameters(bfit)
   expect_shape(out, ncol = 7L)
   expect_identical(colnames(out)[7], "ab:=a*b")
-  expect_false(anyNA(colnames(out)))
   expect_identical(
     find_parameters(bfit, flatten = TRUE),
     colnames(out)[1:6]

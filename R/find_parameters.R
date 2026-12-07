@@ -422,7 +422,7 @@ find_parameters.crr <- function(x, flatten = FALSE, ...) {
 
 #' @export
 find_parameters.riskRegression <- function(x, flatten = FALSE, ...) {
-  junk <- utils::capture.output(cs <- stats::coef(x)) # nolint
+  junk <- utils::capture.output(cs <- stats::coef(x))
   out <- list(conditional = as.vector(cs[, 1]))
 
   if (flatten) {
@@ -617,7 +617,7 @@ find_parameters.mlm <- function(x, flatten = FALSE, ...) {
 
 #' @export
 find_parameters.mvord <- function(x, flatten = FALSE, ...) {
-  junk <- utils::capture.output(s <- summary(x)) # nolint
+  junk <- utils::capture.output(s <- summary(x))
 
   out <- list(
     thresholds = text_remove_backticks(rownames(s$thresholds)),
@@ -854,10 +854,11 @@ find_parameters.mira <- function(x, flatten = FALSE, ...) {
 #' @export
 find_parameters.nls <- function(x, component = "all", flatten = FALSE, ...) {
   component <- validate_argument(component, c("all", "conditional", "nonlinear"))
-  f <- find_formula(x, verbose = FALSE)
-  elements <- .get_elements(effects = "fixed", component = component)
-  f <- .prepare_predictors(x, f, elements)
-  pars <- .return_vars(f, x)
+  # the parameters are the coefficients, not the variables of the formula
+  pars <- list(conditional = names(stats::coef(x)))
+  if (component == "nonlinear") {
+    pars <- pars[0]
+  }
 
   if (flatten) {
     unique(unlist(pars, use.names = FALSE))

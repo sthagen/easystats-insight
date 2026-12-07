@@ -212,9 +212,6 @@ test_that("get_residuals, type = 'response'", {
     tolerance = 1e-4
   )
 
-  # default residuals are still the normalized quantile residuals
-  expect_equal(get_residuals(m_gamlss1), m_gamlss1$residuals, ignore_attr = TRUE)
-
   # for zero-inflated families, the mean is not mu
   set.seed(123)
   d_zip <- data.frame(x = rnorm(200))
@@ -243,6 +240,7 @@ test_that("get_residuals, type = 'response'", {
 })
 
 test_that("get_residuals, type = 'response', family defined inside a function", {
+  skip_if_not_installed("gamlss.dist")
   # the family function `myZIP` exists only in the environment of `fit_local()`
   fit_local <- function() {
     myZIP <- function() {
@@ -263,4 +261,12 @@ test_that("get_residuals, type = 'response', family defined inside a function", 
   expected <- (1 - stats::fitted(m, "sigma")) * stats::fitted(m, "mu")
   expect_silent(out <- get_residuals(m, type = "response"))
   expect_equal(unname(out), unname(m$y - expected), tolerance = 1e-4)
+})
+
+test_that("get_predicted, arguments passed on to predict()", {
+  expect_equal(
+    as.numeric(get_predicted(m_gamlss1)),
+    as.numeric(predict(m_gamlss1, newdata = abdom, type = "response")),
+    tolerance = 1e-8
+  )
 })

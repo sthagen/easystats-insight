@@ -17,7 +17,7 @@ is_converged(x, tolerance = 0.001, ...)
 }
 \arguments{
 \item{x}{A model object from class \code{merMod}, \code{glmmTMB}, \code{glm}, \code{lavaan},
-\verb{_glm}, \code{stanfit}, \code{brmsfit}, \code{stanreg} or \code{coxph}.}
+\verb{_glm}, \code{stanfit}, \code{brmsfit}, \code{stanreg}, \code{CmdStanMCMC} or \code{coxph}.}
 
 \item{tolerance}{Indicates up to which value the convergence result is
 accepted. The smaller \code{tolerance} is, the stricter the test will be. Not
@@ -53,21 +53,26 @@ the reason.
 \description{
 \code{is_converged()} provides an alternative convergence
 test for \code{merMod}-objects. For models fitted with Stan (\code{stanfit},
-\code{brmsfit} and \code{stanreg}), it checks the diagnostics of the sampler. For
-\code{coxph} models, it recomputes the checks of the \emph{survival} package.
+\code{brmsfit}, \code{stanreg} and \code{CmdStanMCMC}), it checks the diagnostics of the
+sampler. For \code{coxph} models, it recomputes the checks of the \emph{survival}
+package.
 }
 \section{Stan models}{
 
 For models fitted with Stan, \code{is_converged()} returns \code{FALSE} if at least one
 of the checks below fails. The checks and thresholds are those of the
-warnings that \emph{rstan} gives after sampling, and the values are computed with
-functions from \emph{rstan}:
+warnings that \emph{rstan} gives after sampling. For \code{stanfit}, \code{brmsfit} and
+\code{stanreg} models, the values are computed with functions from \emph{rstan}:
 \itemize{
 \item Divergent transitions after warmup (\code{rstan::get_num_divergent()}): the
 check fails if there is at least one.
-\item Transitions after warmup that reach the maximum treedepth
-(\code{rstan::get_num_max_treedepth()}): the check fails if there is at least
-one.
+\item Transitions after warmup that reach the maximum treedepth stored in the
+model (\code{rstan::get_sampler_params()}): the check fails if there is at
+least one. The maximum is read from the \code{control} settings. Models from
+\code{rstan::read_stan_csv()} store it outside \code{control}, and
+\code{is_converged()} reads it from there. For these models,
+\code{rstan::get_num_max_treedepth()} counts against the default maximum of
+10. If the model stores no maximum, 10 is used.
 \item E-BFMI (\code{rstan::get_bfmi()}): the check fails if at least one chain has
 a value below 0.2. This is the E-BFMI of \code{rstan::check_hmc_diagnostics()},
 which can differ from the warning that \emph{rstan} prints after sampling.
@@ -75,8 +80,15 @@ which can differ from the warning that \emph{rstan} prints after sampling.
 parameters is above 1.05.
 \item Bulk and tail effective sample size (\code{rstan::ess_bulk()} and
 \code{rstan::ess_tail()}): each check fails if the smallest value over all
-parameters is below 100 times the number of chains.
+parameters is below 100 times the number of chains with draws after
+warmup.
 }
+
+For \code{CmdStanMCMC} models from \emph{cmdstanr}, the same checks and thresholds
+are used. Divergent transitions, transitions at the maximum treedepth and
+E-BFMI come from the \verb{$diagnostic_summary()} method of the model, and R-hat
+and effective sample size from its \verb{$summary()} method. The E-BFMI warning
+of \emph{cmdstanr} uses a threshold of 0.3, not 0.2.
 
 Missing values (for example, R-hat of a constant parameter) are ignored. Stan
 also prints messages about rejected proposals ("exception thrown") during
@@ -142,17 +154,52 @@ of each check, with one row for each coefficient for the second check. The
 Convergence cannot be assessed, and \code{FALSE} is returned, for penalized
 models (with \code{frailty()}, \code{ridge()} or \code{pspline()} terms), for models with
 \code{ties = "exact"}, for models with \code{tt()} terms, for models with \code{iter.max}
-of 1 or less, for models fitted with \code{y = FALSE}, for model objects without
-a call, and if the control arguments of the model call or the score
-residuals cannot be computed. Objects of other classes that inherit from
-\code{coxph}, for example from \code{survival::clogit()} or \code{survey::svycoxph()}, are
-not supported: \code{NULL} is returned with a message.
+of 1 or less, for right-censored and multi-state models fitted with
+\code{y = FALSE}, for models without events, for model objects without a call,
+and if the control arguments of the model call or the score residuals cannot
+be computed. Convergence also cannot be assessed if the model call does not
+write the formula as a \code{~} expression, for example
+\code{coxph(f, data = d, iter.max = n)}, and a control argument refers to a
+variable. The control arguments are evaluated
+in the environment of the formula, which can differ from the environment in
+which the model was fitted, for example inside a function. This also applies
+to models fitted in top-level code, where the two environments are usually
+the same.
+Single-state counting-process models fitted with \code{y = FALSE}
+are assessed, because their checks use only the stored score vector and
+convergence flag. A model without events and without predictors returns
+\code{TRUE}, as other null models.
+
+Models from \code{survival::clogit()} are assessed as other \code{coxph} models. The
+default method of \code{clogit()} is \code{"exact"}, so convergence can only be
+assessed for models fitted with \code{method = "efron"} or \code{method = "breslow"}
+(or \code{"approximate"}). Objects of other classes that inherit from \code{coxph},
+for example from \code{survey::svycoxph()}, are not supported: \code{NULL} is
+returned with a message (no message if \code{verbose = FALSE}).
 
 For models with right-censored data, the score residuals are computed from
-the data of the model call, unless the model was fitted with \code{model = TRUE}
-or \code{x = TRUE}. If these data were removed after the model was fitted,
-convergence cannot be assessed. If they were changed, the result can be
-wrong. In both cases, refit the model with \code{model = TRUE}.
+the data of the model call, unless the model was fitted with \code{model = TRUE},
+or with \code{x = TRUE} for single-state models. If these data were removed after
+the model was fitted,
+convergence cannot be assessed. If the predictor data were changed, so that
+the linear predictor computed from them differs from the one of the model,
+convergence cannot be assessed either. For single-state models with a
+\code{strata()} term, the log-likelihood and the martingale residuals at the
+coefficients of the model are also computed again from these data and the
+stored response and weights. If they differ from those of the model, for
+example because observations were moved to other strata, or if they cannot
+be computed, convergence cannot be assessed. Strata that are relabeled
+without a change of grouping are not detected, but they leave the result
+the same. For multi-state models, the linear predictor is compared within
+each transition. A change that adds the same constant to all values of a
+predictor is not detected, but it leaves the score residuals the same. The
+check is not done for multi-state models in which transitions share a
+baseline hazard, or that were fitted with \code{x = TRUE}. Other changes that
+stay undetected can give a wrong result: a change of several predictors that
+leaves the linear predictor the same, changes to a \code{strata()} or \code{istate}
+variable of a multi-state model, and changes to the data of models without
+the check. In these cases, refit the model, or fit it with \code{model = TRUE},
+which avoids them.
 }
 
 \section{Convergence versus Singularity}{

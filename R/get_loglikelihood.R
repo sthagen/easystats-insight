@@ -74,10 +74,10 @@ get_loglikelihood_adjustment <- function(x) {
 
       if (trans == "identity") {
         # nolint
-        .weighted_sum(log(get_response(x, as_proportion = TRUE)), w = weights)
+        0
       } else if (trans == "log") {
         .weighted_sum(log(1 / get_response(x, as_proportion = TRUE)), w = weights)
-      } else if (trans == "log1p") {
+      } else if (trans %in% c("log1p", "log(x+1)")) {
         .weighted_sum(log(1 / (get_response(x, as_proportion = TRUE) + 1)), w = weights)
       } else if (trans == "log2") {
         .weighted_sum(
@@ -89,10 +89,8 @@ get_loglikelihood_adjustment <- function(x) {
           log(1 / (get_response(x, as_proportion = TRUE) * log(10))),
           w = weights
         )
-      } else if (trans == "exp") {
+      } else if (trans %in% c("exp", "expm1")) {
         .weighted_sum(get_response(x, as_proportion = TRUE), w = weights)
-      } else if (trans == "expm1") {
-        .weighted_sum((get_response(x, as_proportion = TRUE) - 1), w = weights)
       } else if (trans == "sqrt") {
         .weighted_sum(log(0.5 / sqrt(get_response(x, as_proportion = TRUE))), w = weights)
       } else if (trans == "inverse") {
@@ -104,15 +102,13 @@ get_loglikelihood_adjustment <- function(x) {
         NULL
       } else if (trans == "scale") {
         scale_denominator <- .extract_scale_denominator(x)
-        .weighted_sum(log(1 / rep.int(scale_denominator, n_obs(x))), w = weights) # nolint
+        .weighted_sum(log(1 / rep.int(scale_denominator, n_obs(x))), w = weights)
       } else if (trans == "power") {
         trans_power <- .extract_power_transformation(x)
         .weighted_sum(
           log(trans_power * (get_response(x, as_proportion = TRUE)^(trans_power - 1))),
           w = weights
-        ) # nolint
-      } else if (is.null(weights)) {
-        .ll_log_adjustment(x)
+        )
       } else {
         .ll_jacobian_adjustment(x, weights)
       }
@@ -175,10 +171,69 @@ get_loglikelihood.glm <- get_loglikelihood.lm
 get_loglikelihood.gam <- get_loglikelihood.lm
 
 #' @export
-get_loglikelihood.gamm <- get_loglikelihood.lm
+get_loglikelihood.gamm <- function(
+  x,
+  estimator = NULL,
+  REML = FALSE,
+  check_response = FALSE,
+  verbose = TRUE,
+  ...
+) {
+  # the random effects, and the smooths as random effects, are in the mixed
+  # model part. For gamm() models fitted by PQL, this part is only a working
+  # model, and its log-likelihood is not the one of the GAMM (see ?mgcv::gamm)
+  if (identical(x$gam$method, "PQL")) {
+    if (verbose) {
+      format_warning(
+        "Log-likelihood is not available for `gamm()` models fitted by PQL (non-Gaussian family or an offset)."
+      )
+    }
+    out <- NA_real_
+    attr(out, "nall") <- attr(out, "nobs") <- n_obs(x)
+    attr(out, "df") <- NA_real_
+    class(out) <- c("logLik", class(x))
+    return(out)
+  }
+
+  if (object_has_names(x, "mer")) {
+    mixed <- x$mer
+  } else {
+    mixed <- x$lme
+  }
+
+  # use defaults for REML?
+  if ((missing(estimator) || is.null(estimator)) && missing(REML)) {
+    lls <- stats::logLik(mixed)
+  } else {
+    if (identical(estimator, "REML")) {
+      REML <- TRUE
+    }
+    lls <- stats::logLik(mixed, REML = REML)
+  }
+
+  .loglikelihood_prep_output(
+    x,
+    lls,
+    df = attr(lls, "df"),
+    check_response = check_response,
+    verbose = verbose,
+    REML = REML,
+    ...
+  )
+}
 
 #' @export
-get_loglikelihood.list <- get_loglikelihood.lm
+get_loglikelihood.gamm4 <- get_loglikelihood.gamm
+
+#' @export
+get_loglikelihood.list <- function(x, ...) {
+  # gamm4 objects from older gamm4 versions have no "gamm4" class
+  if (all(object_has_names(x, c("mer", "gam")))) {
+    get_loglikelihood.gamm(x, ...)
+  } else {
+    get_loglikelihood.lm(x, ...)
+  }
+}
 
 
 #' @export
@@ -228,6 +283,12 @@ get_loglikelihood.glmerMod <- function(x, check_response = FALSE, verbose = TRUE
 
 #' @export
 get_loglikelihood.glmmTMB <- get_loglikelihood.lmerMod
+
+#' @export
+get_loglikelihood.lme <- get_loglikelihood.lmerMod
+
+#' @export
+get_loglikelihood.gls <- get_loglikelihood.lmerMod
 
 
 #' @export
@@ -557,13 +618,13 @@ get_loglikelihood.externVar <- get_loglikelihood.lcmm
       if (is.null(ll_adjustment) && isTRUE(verbose)) {
         format_warning(
           "Could not compute corrected log-likelihood for models with transformed response. Log-likelihood value is probably inaccurate."
-        ) # nolint
+        )
       } else if (!is.null(ll_adjustment)) {
         out[1] <- out[1] + ll_adjustment
         if (isTRUE(list(...)$REML) && isTRUE(verbose)) {
           format_warning(
             "Log-likelihood is corrected for models with transformed response. However, this ignores `REML=TRUE`. Log-likelihood value is probably inaccurate."
-          ) # nolint
+          )
         }
       }
     }
@@ -584,32 +645,13 @@ get_loglikelihood.externVar <- get_loglikelihood.lcmm
 }
 
 
-.ll_log_adjustment <- function(x) {
-  out <- tryCatch(
-    {
-      suppressWarnings(sum(stats::dlnorm(
-        x = get_response(x, as_proportion = TRUE),
-        meanlog = stats::fitted(x),
-        sdlog = get_sigma(x, ci = NULL, verbose = FALSE),
-        log = TRUE
-      )))
-    },
-    error = function(e) {
-      NULL
-    }
-  )
-  # if adjustment failed, e.g. due to negative numbers for the log, return NULL instead
-  if (is.na(out) || is.infinite(out)) {
-    out <- NULL
-  }
-  out
-}
-
-
 .ll_jacobian_adjustment <- function(model, weights = NULL) {
   out <- tryCatch(
     {
-      trans <- get_transformation(model)$transformation
+      trans <- get_transformation(model, verbose = FALSE)$transformation
+      if (is.null(trans)) {
+        return(NULL)
+      }
       suppressWarnings(.weighted_sum(
         log(
           diag(attr(
@@ -633,7 +675,7 @@ get_loglikelihood.externVar <- get_loglikelihood.lcmm
     }
   )
   # if adjustment failed, e.g. due to negative numbers for the log, return NULL instead
-  if (is.na(out) || is.infinite(out)) {
+  if (is.null(out) || is.na(out) || is.infinite(out)) {
     out <- NULL
   }
   out

@@ -68,7 +68,49 @@ null_model.default <- function(model, verbose = TRUE, ...) {
     }
   )
 
-  suppressWarnings(eval(out, envir = env))
+  .eval_null_model(out, model, env)
+}
+
+
+#' @export
+null_model.brmsfit <- function(model, verbose = TRUE, ...) {
+  # `update.brmsfit()` can't update the formulas of multivariate models
+  if (is_multivariate(model)) {
+    if (verbose) {
+      format_warning("Can't calculate null-model for multivariate brms models.")
+    }
+    return(NULL)
+  }
+
+  model_formula <- find_formula(model, verbose = verbose)
+  offset_term <- .grep_offset_term(model_formula)
+
+  # `update.brmsfit()` has no `evaluate` argument and always refits the model,
+  # using the data stored in the model object. Offset terms are part of the
+  # formula, and the left-hand side keeps addition terms like `trials()`.
+  f <- stats::formula(model)$formula
+  re_terms <- vapply(.findbars(f), safe_deparse, character(1))
+  rhs <- c(
+    if (length(re_terms)) paste0("(", re_terms, ")") else "1",
+    if (!is.null(offset_term)) sprintf("offset(%s)", offset_term)
+  )
+  nullform <- stats::reformulate(rhs, response = f[[2]])
+
+  tryCatch(
+    suppressWarnings(suppressMessages(
+      stats::update(model, formula. = nullform, refresh = 0)
+    )),
+    error = function(e) {
+      if (verbose) {
+        format_warning(paste0(
+          "Can't calculate null-model (",
+          e$message,
+          ")."
+        ))
+      }
+      NULL
+    }
+  )
 }
 
 
@@ -93,7 +135,7 @@ null_model.multinom <- function(model, verbose = TRUE, ...) {
   }
 
   out <- suppressWarnings(do.call(stats::update, base_args))
-  suppressWarnings(eval(out, envir = env))
+  .eval_null_model(out, model, env)
 }
 
 
@@ -118,7 +160,7 @@ null_model.clm2 <- function(model, verbose = TRUE, ...) {
   }
 
   out <- suppressWarnings(do.call(stats::update, base_args))
-  suppressWarnings(eval(out, envir = env))
+  .eval_null_model(out, model, env)
 }
 
 
@@ -145,11 +187,60 @@ null_model.MixMod <- function(model, verbose = TRUE, ...) {
   }
 
   out <- suppressWarnings(do.call(stats::update, base_args))
-  null.model <- suppressWarnings(eval(out, envir = env))
+  null.model <- .eval_null_model(out, model, env)
   # fix fixed effects formula
   null.model$call$fixed <- nullform
 
   null.model
+}
+
+
+#' @export
+null_model.lme <- function(model, verbose = TRUE, ...) {
+  model_formula <- find_formula(model, verbose = verbose)
+  offset_term <- .grep_offset_term(model_formula)
+
+  # get model data and variables
+  model_data <- get_data(model, verbose = FALSE)
+  update_data <- .prepare_update_data(model, model_data)
+
+  # the random effects are a separate argument, so only the fixed effects
+  # formula changes. Offset terms are part of that formula.
+  nullform <- stats::as.formula(paste(
+    safe_deparse(model_formula$conditional[[2]]),
+    "~",
+    paste(
+      c("1", if (!is.null(offset_term)) sprintf("offset(%s)", offset_term)),
+      collapse = " + "
+    )
+  ))
+
+  # base arguments for call to `update()`
+  base_args <- list(model, fixed = nullform, evaluate = FALSE)
+  # glmmPQL prints the iterations unless verbose is FALSE
+  if (inherits(model, "glmmPQL")) {
+    base_args$verbose <- FALSE
+  }
+
+  # add data, if any, and select appropriate environment for "eval()"
+  if (is.null(update_data)) {
+    env <- parent.frame()
+  } else {
+    base_args$data <- update_data
+    env <- NULL
+  }
+
+  out <- suppressWarnings(do.call(stats::update, base_args))
+  # the call of lme models is "lme.formula()", which is not exported, and
+  # packages may not be attached, so we name the function with its package
+  if (inherits(model, "glmmPQL")) {
+    check_if_installed(c("MASS", "nlme"))
+    out[[1]] <- quote(MASS::glmmPQL)
+  } else {
+    check_if_installed("nlme")
+    out[[1]] <- quote(nlme::lme)
+  }
+  .eval_null_model(out, model, env)
 }
 
 
@@ -176,7 +267,7 @@ null_model.cpglmm <- function(model, verbose = TRUE, ...) {
   }
 
   out <- suppressWarnings(do.call(stats::update, base_args))
-  suppressWarnings(eval(out, envir = env))
+  .eval_null_model(out, model, env)
 }
 
 
@@ -225,14 +316,14 @@ null_model.glmmTMB <- function(model, verbose = TRUE, ...) {
     if (!is.null(update_data)) {
       model_args$data <- update_data
     }
-    null.model <- do.call(glmmTMB::glmmTMB, model_args)
+    null.model <- .eval_null_model(
+      as.call(c(list(quote(glmmTMB::glmmTMB)), model_args)),
+      model,
+      environment()
+    )
   } else {
     f <- stats::formula(model)
     resp <- find_response(model)
-    # fix for brms models
-    if (inherits(model, "brmsfit")) {
-      f <- f$formula
-    }
     re.terms <- paste0("(", sapply(.findbars(f), safe_deparse), ")")
     nullform <- stats::reformulate(re.terms, response = resp)
 
@@ -249,14 +340,19 @@ null_model.glmmTMB <- function(model, verbose = TRUE, ...) {
           env <- NULL
         }
         out <- suppressWarnings(do.call(stats::update, fun_args))
-        suppressWarnings(eval(out, envir = env))
+        .eval_null_model(out, model, env)
       },
       error = function(e) {
         msg <- e$message
         if (verbose) {
           if (grepl("(^object)(.*)(not found$)", msg)) {
             print_color(
-              "Can't calculate null-model. Probably the data that was used to fit the model cannot be found.\n",
+              paste0(
+                "Can't calculate null-model. Probably the data or another object ",
+                "that was used to fit the model cannot be found (",
+                msg,
+                ").\n"
+              ),
               "red"
             )
           } else if (startsWith(msg, "could not find function")) {
@@ -303,6 +399,27 @@ null_model.glmmadmb <- null_model.glmmTMB
 
 
 # helper -------------------------------
+
+# Evaluate the updated model call. Objects in the call other than the data,
+# such as `family = fam`, may exist only where the model was fitted, for
+# example inside a function. That is the environment of the model formula, so
+# the call is evaluated there first, and in `env` if that fails.
+.eval_null_model <- function(call, model, env) {
+  if (is.null(env)) {
+    env <- parent.frame()
+  }
+  model_env <- tryCatch(environment(stats::formula(model)), error = function(e) NULL)
+  if (is.environment(model_env)) {
+    out <- tryCatch(
+      suppressWarnings(eval(call, envir = model_env)),
+      error = function(e) NULL
+    )
+    if (!is.null(out)) {
+      return(out)
+    }
+  }
+  suppressWarnings(eval(call, envir = env))
+}
 
 .grep_offset_term <- function(model_formula) {
   tryCatch(

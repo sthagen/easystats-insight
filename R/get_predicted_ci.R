@@ -2,7 +2,10 @@
 #'
 #' @inheritParams get_predicted
 #' @param predictions A vector of predicted values (as obtained by
-#'   `stats::fitted()`, `stats::predict()` or [get_predicted()]).
+#'   `stats::fitted()`, `stats::predict()` or [get_predicted()]). For multivariate
+#' linear models, supply a prediction matrix from `stats::predict()` or a data
+#' frame with `Row`, `Response` and `Predicted` columns from [get_predicted()].
+#' Supply the same `data` used to obtain the predictions.
 #' @param se Numeric vector of standard error of predicted values. If `NULL`,
 #'   standard errors are calculated based on the variance-covariance matrix.
 #' @inheritParams get_predicted
@@ -26,6 +29,23 @@
 #' diagonal of the variance-covariance matrix, `get_predicted_ci()` adds the
 #' residual variance to these values. For mixed models, `get_variance_residual()`
 #' is used, while `get_sigma()^2` is used for non-mixed models.
+#'
+#' Nonlinear mixed models of class `nlme` (from `nlme::nlme()`) have no model
+#' matrix `X`. For these models, the standard errors are calculated with the
+#' delta method: `X` is replaced by the Jacobian of the predictions with respect
+#' to the fixed effects, computed by central differences of `predict()`, with
+#' the random effects held at their predicted values. So the standard errors do
+#' not include the uncertainty of the random effects. `get_predicted()` uses the
+#' level of its predictions. A direct call to `get_predicted_ci()` uses the
+#' `level` argument, or the default level of `predict()` if `level` is missing.
+#' Only Wald confidence intervals are available. Prediction intervals, the
+#' `vcov` and `vcov_args` arguments, other values of `ci_method` and a `level`
+#' with more than one value are not yet supported for these models.
+#'
+#' For multivariate linear models, Wald confidence intervals are computed for
+#' each response separately. The result includes `Row` and `Response` columns to
+#' identify each interval. The intervals use the fitted model's standard errors
+#' and variance-covariance matrix.
 #'
 #' It is preferred to rely on standard errors returned by `get_predicted()` (i.e.
 #' returned by the `predict()`-function), because these are more accurate than
@@ -203,7 +223,101 @@ get_predicted_ci.default <- function(
 }
 
 #' @export
-get_predicted_ci.mlm <- function(x, verbose = TRUE, ...) {
+get_predicted_ci.mlm <- function(
+  x,
+  predictions = NULL,
+  data = NULL,
+  se = NULL,
+  ci = 0.95,
+  ci_type = "confidence",
+  ci_method = NULL,
+  vcov = NULL,
+  vcov_args = NULL,
+  verbose = TRUE,
+  ...
+) {
+  if (is.null(ci)) {
+    return(NULL)
+  }
+  if (
+    ci_type != "confidence" ||
+      (!is.null(ci_method) && ci_method != "wald") ||
+      !is.null(se) ||
+      !is.null(vcov) ||
+      !is.null(vcov_args)
+  ) {
+    if (verbose) {
+      format_alert(
+        "Only Wald confidence intervals are available for multivariate linear models."
+      )
+    }
+    return(NULL)
+  }
+
+  if (is.null(predictions)) {
+    predictions <- do.call(stats::predict, compact_list(list(x, newdata = data)))
+  }
+  responses <- colnames(x$coefficients)
+  if (is.matrix(predictions)) {
+    predictions <- data.frame(
+      Row = rep(seq_len(nrow(predictions)), times = ncol(predictions)),
+      Response = rep(colnames(predictions), each = nrow(predictions)),
+      Predicted = as.vector(predictions)
+    )
+  }
+  if (
+    !is.data.frame(predictions) ||
+      !all(c("Row", "Response", "Predicted") %in% names(predictions)) ||
+      !all(predictions$Response %in% responses)
+  ) {
+    format_error(
+      "Supply multivariate predictions from `stats::predict()` or `get_predicted()`."
+    )
+  }
+
+  selected_responses <- unique(as.character(predictions$Response))
+  if (!length(selected_responses)) {
+    # Use the first response to construct the interval columns for empty predictions.
+    selected_responses <- responses[1L]
+  }
+
+  # The outcome models share the design, QR decomposition and degrees of freedom.
+  intervals <- lapply(selected_responses, function(response) {
+    model <- x
+    class(model) <- "lm"
+    model$coefficients <- x$coefficients[, response]
+    model$residuals <- x$residuals[, response]
+    model$fitted.values <- x$fitted.values[, response]
+    model$effects <- x$effects[, response]
+
+    result <- stats::predict(model, newdata = data, se.fit = TRUE)
+    index <- which(predictions$Response == response)
+    rows <- predictions$Row[index]
+    if (
+      !is.numeric(rows) ||
+        anyNA(rows) ||
+        any(rows < 1 | rows > length(result$se.fit) | rows %% 1 != 0)
+    ) {
+      format_error("Prediction row indices must refer to rows in the prediction data.")
+    }
+
+    bounds <- get_predicted_ci.default(
+      model,
+      predictions$Predicted[index],
+      se = result$se.fit[rows],
+      ci = ci
+    )
+    cbind(Index = index, bounds)
+  })
+
+  intervals <- do.call(rbind, intervals)
+  cbind(
+    predictions[c("Row", "Response")],
+    intervals[order(intervals$Index), -1, drop = FALSE]
+  )
+}
+
+.get_predicted_ci_unsupported <- function(x, verbose = TRUE, ...) {
   if (verbose) {
     format_alert(paste0(
       "Confidence intervals are not yet supported for models of class `",
@@ -254,10 +368,115 @@ get_predicted_ci.polr <- function(
 
 
 #' @export
-get_predicted_ci.multinom <- get_predicted_ci.mlm
+get_predicted_ci.multinom <- .get_predicted_ci_unsupported
 
 #' @export
-get_predicted_ci.bracl <- get_predicted_ci.mlm
+get_predicted_ci.bracl <- .get_predicted_ci_unsupported
+
+# nonlinear mixed models have no linear model matrix. We use the delta method:
+# the Jacobian of predict() with respect to the fixed effects, at the level of
+# the predictions, takes the place of the model matrix. The random effects are
+# held at their predicted values.
+#' @export
+get_predicted_ci.nlme <- function(
+  x,
+  predictions = NULL,
+  data = NULL,
+  ci = 0.95,
+  ci_type = "confidence",
+  ci_method = NULL,
+  vcov = NULL,
+  vcov_args = NULL,
+  level = NULL,
+  verbose = TRUE,
+  ...
+) {
+  if (is.null(ci)) {
+    return(NULL)
+  }
+  unsupported <- NULL
+  if (identical(ci_type, "prediction")) {
+    unsupported <- paste(
+      "Prediction intervals (`ci_type = \"prediction\"`, or",
+      "`predict = \"prediction\"` in `get_predicted()`) are"
+    )
+  } else if (!is.null(vcov)) {
+    unsupported <- "The `vcov` argument is"
+  } else if (!is.null(vcov_args)) {
+    unsupported <- "The `vcov_args` argument is"
+  } else if (!is.null(ci_method) && !identical(tolower(ci_method), "wald")) {
+    unsupported <- "The `ci_method` argument is"
+  } else if (length(level) > 1L) {
+    # predict() returns one column of predictions per level
+    unsupported <- "A `level` with more than one value is"
+  }
+  if (!is.null(unsupported)) {
+    if (isTRUE(verbose)) {
+      format_alert(
+        paste(unsupported, "not yet supported for models of class `nlme`."),
+        "Only Wald confidence intervals based on `vcov()` of the model are available."
+      )
+    }
+    return(NULL)
+  }
+
+  # without new data, predict() returns the fitted values, which do not
+  # change with the fixed effects
+  if (is.null(data)) {
+    data <- .safe(get_data(x, verbose = FALSE))
+  }
+  se <- .safe(.get_predicted_se_nlme(x, data, level))
+  if (is.null(se)) {
+    if (isTRUE(verbose)) {
+      format_alert(
+        "Could not compute standard errors of the predictions for this model of class `nlme`."
+      )
+    }
+    return(NULL)
+  }
+
+  get_predicted_ci.default(
+    x,
+    predictions = predictions,
+    data = data,
+    se = se,
+    ci = ci,
+    ci_method = "wald",
+    verbose = verbose,
+    ...
+  )
+}
+
+# standard errors of nlme predictions, from the central-difference Jacobian of
+# predict() with respect to the fixed effects
+.get_predicted_se_nlme <- function(x, data, level = NULL) {
+  predict_args <- list(newdata = data)
+  if (!is.null(level)) {
+    predict_args$level <- level
+  }
+  predict_fixed <- function(coefs) {
+    x$coefficients$fixed <- coefs
+    as.vector(do.call(stats::predict, c(list(x), predict_args)))
+  }
+  coefs <- x$coefficients$fixed
+  .get_predicted_se_delta(predict_fixed, coefs, stats::vcov(x), nrow(data))
+}
+
+
+# Apply the delta method to a prediction function on the coefficient scale.
+.get_predicted_se_delta <- function(predict_at, coefs, covariance, n) {
+  steps <- pmax(abs(coefs), 1) * .Machine$double.eps^(1 / 3)
+  jacobian <- vapply(
+    seq_along(coefs),
+    function(i) {
+      h <- replace(numeric(length(coefs)), i, steps[i])
+      (predict_at(coefs + h) - predict_at(coefs - h)) / (2 * steps[i])
+    },
+    numeric(n)
+  )
+  jacobian <- matrix(jacobian, nrow = n)
+  sqrt(rowSums((jacobian %*% covariance) * jacobian))
+}
 
 
 ## Convert to CI -----------
@@ -296,6 +515,12 @@ get_predicted_ci.bracl <- get_predicted_ci.mlm
     dof <- .satterthwaite_kr_df_per_obs(x, type = ci_method, data = data)
   } else {
     dof <- get_df(x, type = .check_df_type(ci_method))
+    # lme models have one df per coefficient, not one per prediction, so we
+    # use the smallest one. Else, the df vector is recycled against the
+    # predictions.
+    if (inherits(x, "lme") && length(dof) > 1L) {
+      dof <- min(dof)
+    }
   }
 
   # Return NA
@@ -346,16 +571,52 @@ get_predicted_ci.bracl <- get_predicted_ci.mlm
     format_error("The `data` argument should be a data frame.")
   }
   mm <- get_modelmatrix(x, data = data)
-  out <- sapply(
-    # nolint
-    seq_len(nrow(mm)),
-    function(i) {
-      suppressMessages(
-        lmerTest::contestMD(x, mm[i, , drop = FALSE], ddf = type)[["DenDF"]]
-      )
+  n_rows <- seq_len(nrow(mm))
+
+  # one row at a time with lmerTest, which also handles errors and warnings
+  row_df <- function(i) {
+    suppressMessages(
+      lmerTest::contestMD(x, mm[i, , drop = FALSE], ddf = type)[["DenDF"]]
+    )
+  }
+
+  # `contestMD()` repeats the slow steps for each row: it converts the model
+  # for Satterthwaite, and it adjusts the vcov for Kenward-Roger. These steps
+  # do not depend on the row, so we do them once and get the same df.
+  if (type == "Satterthwaite") {
+    if (!inherits(x, "lmerModLmerTest")) {
+      x <- suppressMessages(lmerTest::as_lmerModLmerTest(x))
     }
+    return(vapply(
+      n_rows,
+      function(i) lmerTest::contest1D(x, mm[i, ], ddf = type)[["df"]],
+      numeric(1)
+    ))
+  }
+
+  check_if_installed("pbkrtest")
+  vcov_adjusted <- NULL
+  if (isTRUE(lme4::getME(x, "is_REML"))) {
+    vcov_adjusted <- tryCatch(pbkrtest::vcovAdj(x), error = function(e) NULL)
+  }
+  # ML fits and failed adjustments go to lmerTest for its error or fallback
+  if (is.null(vcov_adjusted)) {
+    return(vapply(n_rows, row_df, numeric(1)))
+  }
+  vcov_unadjusted <- stats::vcov(x)
+  vapply(
+    n_rows,
+    function(i) {
+      if (anyNA(mm[i, ])) {
+        return(row_df(i))
+      }
+      tryCatch(
+        pbkrtest::Lb_ddf(mm[i, ], V0 = vcov_unadjusted, Vadj = vcov_adjusted),
+        error = function(e) row_df(i)
+      )
+    },
+    numeric(1)
   )
-  out
 }
 
 

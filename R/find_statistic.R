@@ -44,7 +44,7 @@ find_statistic.default <- function(x, ...) {
         t = "t-statistic",
         Z = "z-statistic",
         `Quade F` = ,
-        `F` = "F-statistic", # nolint
+        `F` = "F-statistic",
         `Bartlett's K-squared` = ,
         `Fligner-Killeen:med chi-squared` = ,
         `Friedman chi-squared` = ,
@@ -107,7 +107,7 @@ find_statistic.default <- function(x, ...) {
     "lmodel2", "lmRob", "lmrob", "lqm", "lqmm", "lm_weightit",
     "maxLik", "mixed", "mhurdle", "mlm", "mmrm", "mmrm_fit",
     "mmrm_tmb",
-    "nlmerMod", "nlrq", "nls",
+    "nlme", "nlmerMod", "nlrq", "nls",
     "ols", "orcutt",
     "pb1", "pb2", "polr", "phylolm",
     "rlm", "rms", "rlmerMod", "rq", "rqs", "rqss",
